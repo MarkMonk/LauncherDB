@@ -100,3 +100,12 @@ def test_overrides_win():
     assert analysis.score(bad, ctx([bad]))[0] == 100
     bad.override = "fake"
     assert analysis.score(bad, ctx([bad]))[0] == 0
+
+
+def test_inflation_direction():
+    own_higher = facts(1, a2s_players=60, steam_players=4, inflated_24h=10, answered_24h=12)
+    codes = {r["code"] for r in analysis.score(own_higher, ctx([own_higher]))[1]}
+    assert "inflated_players" in codes
+    steam_higher = facts(2, a2s_players=3, steam_players=40, steam_higher_24h=9, answered_24h=12)
+    codes = {r["code"] for r in analysis.score(steam_higher, ctx([steam_higher]))[1]}
+    assert codes == {"steam_count_higher"}

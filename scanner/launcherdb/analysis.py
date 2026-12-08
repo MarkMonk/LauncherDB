@@ -36,8 +36,9 @@ log = logging.getLogger(__name__)
 POINTS = {
     "on_farm_ip": 40,                # shares an IP with a server farm
     "not_answering": 40,
-    "inflated_players": 35,          # Steam count higher than the server's own on most checks
+    "inflated_players": 35,          # server's own count higher than Steam's on most checks
     "inflated_players_once": 15,     # ... on some checks
+    "steam_count_higher": 10,        # Steam's count higher than the server's own on most checks
     "over_capacity": 30,
     "crowded_ip_high": 35,
     "crowded_ip": 20,
@@ -66,11 +67,12 @@ class ServerFacts:
     a2s_players: int | None = None     # latest check
     checks_24h: int = 0
     answered_24h: int = 0
-    inflated_24h: int = 0
+    inflated_24h: int = 0          # checks where the server's own count beat Steam's by the margin
     peak_24h: int | None = None
     checks_7d: int = 0
     answered_7d: int = 0
     days_7d: int = 0
+    steam_higher_24h: int = 0
     mods: list[int] = field(default_factory=list)
 
 
@@ -232,15 +234,15 @@ def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
         add("not_answering", "Listed by Steam but did not answer a direct query in the last 24 hours")
 
     answered_checks = max(f.answered_24h, 1)
+    latest = (f"latest: server says {f.a2s_players}, Steam lists {f.steam_players}"
+              if f.steam_players is not None and f.a2s_players is not None else "")
     if f.inflated_24h:
-        latest = (f"latest: Steam {f.steam_players}, server {f.a2s_players}"
-                  if f.steam_players is not None and f.a2s_players is not None else "")
-        if f.inflated_24h * 2 >= answered_checks:
-            add("inflated_players", f"Steam showed more players than the server itself on "
-                                    f"{f.inflated_24h} of {f.answered_24h} checks ({latest})")
-        else:
-            add("inflated_players_once", f"Steam showed more players than the server itself on "
-                                         f"{f.inflated_24h} of {f.answered_24h} checks ({latest})")
+        what = (f"The server reported more players than Steam lists on {f.inflated_24h} "
+                f"of {f.answered_24h} checks ({latest})")
+        add("inflated_players" if f.inflated_24h * 2 >= answered_checks else "inflated_players_once", what)
+    elif f.steam_higher_24h * 2 >= answered_checks and f.steam_higher_24h:
+        add("steam_count_higher", f"Steam listed more players than the server reported on "
+                                  f"{f.steam_higher_24h} of {f.answered_24h} checks ({latest})")
 
     if f.max_players and f.max_players > 0:
         top = max(f.a2s_players or 0, f.steam_players or 0)
@@ -294,10 +296,14 @@ day AS (
     SELECT server_id,
            count(*)                                AS checks,
            count(*) FILTER (WHERE online)          AS answered,
-           count(*) FILTER (WHERE online AND a2s_players IS NOT NULL
+           count(*) FILTER (WHERE online AND a2s_players IS NOT NULL AND steam_players IS NOT NULL
+                            AND a2s_players > steam_players
+                                + GREATEST(%(margin)s, steam_players * %(ratio)s)) AS inflated,
+           count(*) FILTER (WHERE online AND a2s_players IS NOT NULL AND steam_players IS NOT NULL
                             AND steam_players > a2s_players
-                                + GREATEST(%(margin)s, a2s_players * %(ratio)s)) AS inflated,
-           max(a2s_players)                        AS peak
+                                + GREATEST(%(margin)s, a2s_players * %(ratio)s)) AS steam_higher,
+           -- honest peak: the lower of the two counts (either can be faked upwards)
+           max(LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players))) AS peak
     FROM player_checks WHERE checked_at > %(now)s - interval '24 hours'
     GROUP BY server_id
 ),
@@ -320,7 +326,7 @@ SELECT a.id, host(a.ip), a.query_port, a.steam_id, coalesce(a.current_name, ''),
        l.max_players, l.steam_players, l.a2s_players,
        coalesce(d.checks, 0), coalesce(d.answered, 0), coalesce(d.inflated, 0), d.peak,
        coalesce(w.checks, 0), coalesce(w.answered, 0), coalesce(w.days, 0),
-       coalesce(m.mods, '{}')
+       coalesce(m.mods, '{}'), coalesce(d.steam_higher, 0)
 FROM active a
 LEFT JOIN latest l ON l.server_id = a.id
 LEFT JOIN day d    ON d.server_id = a.id
@@ -334,7 +340,7 @@ def load_facts(conn, now: dt.datetime) -> list[ServerFacts]:
         cur.execute(_FACTS_SQL, {"now": now, "margin": config.INFLATION_MARGIN,
                                  "ratio": config.INFLATION_RATIO})
         return [ServerFacts(*row[:17], checks_7d=int(row[17]), answered_7d=int(row[18]),
-                            days_7d=int(row[19]), mods=list(row[20]))
+                            days_7d=int(row[19]), mods=list(row[20]), steam_higher_24h=int(row[21]))
                 for row in cur.fetchall()]
 
 

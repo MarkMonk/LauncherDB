@@ -194,3 +194,6 @@ ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS farm_listings   INTEGER;
 ALTER TABLE servers     ADD COLUMN IF NOT EXISTS excluded          TEXT;
 ALTER TABLE daily_stats ADD COLUMN IF NOT EXISTS excluded_listings INTEGER;
 ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS excluded_listings INTEGER;
+
+-- Players counted as the lower of the server's own figure and Steam's (both raw sums stay too).
+ALTER TABLE daily_stats ADD COLUMN IF NOT EXISTS players INTEGER;

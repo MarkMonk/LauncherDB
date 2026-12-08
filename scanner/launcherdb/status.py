@@ -30,6 +30,73 @@ def _jsonable(v):
     return str(v)                # never hand an unknown object back to json (it reports a loop)
 
 
+def _diagnostics(cur) -> dict:
+    """Examples behind the trust flags, for checking the rules against real servers."""
+    d = {}
+    d["versions_answering"] = _rows(cur, """
+        SELECT version, count(*) AS servers FROM servers
+        WHERE excluded IS NULL AND last_answered > now() - interval '24 hours'
+        GROUP BY 1 ORDER BY 2 DESC LIMIT 12
+    """)
+    d["outdated_flagged_versions"] = _rows(cur, """
+        SELECT version, count(*) AS servers FROM servers, jsonb_array_elements(trust_reasons) r
+        WHERE excluded IS NULL AND r->>'code' = 'outdated_version'
+          AND last_seen > now() - interval '24 hours'
+        GROUP BY 1 ORDER BY 2 DESC LIMIT 12
+    """)
+    d["inflation_top"] = _rows(cur, """
+        WITH t AS (SELECT max(checked_at) AS t FROM player_checks)
+        SELECT host(s.ip) AS ip, s.game_port, left(s.current_name, 60) AS name,
+               c.a2s_players AS server_says, c.steam_players AS steam_lists, c.max_players
+        FROM player_checks c JOIN servers s ON s.id = c.server_id
+        WHERE c.checked_at = (SELECT t FROM t) AND s.excluded IS NULL AND c.online
+        ORDER BY c.a2s_players - coalesce(c.steam_players, 0) DESC LIMIT 12
+    """)
+    d["inflation_gap_buckets"] = _rows(cur, """
+        WITH t AS (SELECT max(checked_at) AS t FROM player_checks)
+        SELECT CASE WHEN a2s_players - steam_players <= 0 THEN 'server <= steam'
+                    WHEN a2s_players - steam_players <= 5 THEN '1-5 more'
+                    WHEN a2s_players - steam_players <= 20 THEN '6-20 more'
+                    WHEN a2s_players - steam_players <= 50 THEN '21-50 more'
+                    ELSE '51+ more' END AS gap,
+               count(*) AS servers, sum(a2s_players) AS server_players, sum(steam_players) AS steam_players
+        FROM player_checks c JOIN servers s ON s.id = c.server_id
+        WHERE c.checked_at = (SELECT t FROM t) AND c.online AND s.excluded IS NULL
+          AND c.a2s_players IS NOT NULL AND c.steam_players IS NOT NULL
+        GROUP BY 1 ORDER BY 1
+    """)
+    d["duplicate_group_sizes"] = _rows(cur, """
+        SELECT CASE WHEN n = 1 THEN '2' WHEN n <= 4 THEN '3-5' WHEN n <= 19 THEN '6-20' ELSE '21+' END
+                   AS listings_in_group, count(*) AS groups, sum(n) AS duplicates
+        FROM (SELECT main_server_id, count(*) AS n FROM server_links GROUP BY 1) g
+        GROUP BY 1 ORDER BY 1
+    """)
+    d["duplicate_groups_top"] = _rows(cur, """
+        SELECT host(m.ip) AS ip, left(m.current_name, 60) AS main_name, count(*) AS duplicates,
+               min(l.method) AS method,
+               (array_agg(left(s.current_name, 60)))[1] AS a_duplicate_name,
+               (array_agg(s.query_port ORDER BY s.query_port))[1:4] AS dup_ports,
+               max(sn.players_peak) AS dup_peak_players
+        FROM server_links l
+        JOIN servers m ON m.id = l.main_server_id
+        JOIN servers s ON s.id = l.server_id
+        LEFT JOIN server_snapshots sn ON sn.server_id = s.id AND sn.date = current_date
+        GROUP BY m.id ORDER BY 3 DESC LIMIT 12
+    """)
+    d["duplicate_pairs_sample"] = _rows(cur, """
+        SELECT host(m.ip) AS ip, m.query_port AS main_port, s.query_port AS dup_port,
+               left(m.current_name, 50) AS main_name, left(s.current_name, 50) AS dup_name,
+               ms.players_peak AS main_peak, ds.players_peak AS dup_peak, l.method
+        FROM server_links l
+        JOIN servers m ON m.id = l.main_server_id JOIN servers s ON s.id = l.server_id
+        LEFT JOIN server_snapshots ms ON ms.server_id = m.id AND ms.date = current_date
+        LEFT JOIN server_snapshots ds ON ds.server_id = s.id AND ds.date = current_date
+        WHERE l.method = 'fingerprint_same_ip'
+        ORDER BY md5(l.server_id::text) LIMIT 15
+    """)
+    return d
+
+
 def collect() -> dict:
     conn = db.connect()
     try:
@@ -51,8 +118,13 @@ def collect() -> dict:
                        count(*) FILTER (WHERE online)           AS online,
                        coalesce(sum(a2s_players), 0)            AS a2s_players,
                        coalesce(sum(steam_players), 0)          AS steam_players,
+                       coalesce(sum(LEAST(coalesce(a2s_players, steam_players),
+                                          coalesce(steam_players, a2s_players))), 0) AS players,
                        count(*) FILTER (WHERE online AND a2s_players IS NOT NULL
-                                        AND steam_players > a2s_players + 10) AS steam_higher_by_10
+                                        AND steam_players > a2s_players + 10) AS steam_higher_by_10,
+                       count(*) FILTER (WHERE online AND a2s_players > steam_players + 10) AS server_higher_by_10,
+                       count(*) FILTER (WHERE online AND a2s_players > 0
+                                        AND a2s_players >= max_players)   AS server_says_full
                 FROM player_checks WHERE checked_at = (SELECT t FROM last)
             """)[0]
 
@@ -150,6 +222,7 @@ def collect() -> dict:
                        count(*) AS servers
                 FROM servers WHERE last_seen > now() - interval '24 hours'
             """)[0]
+            diag = _diagnostics(cur)
     finally:
         conn.close()
 
@@ -157,7 +230,7 @@ def collect() -> dict:
         "generated_at": dt.datetime.now(dt.timezone.utc),
         "totals": totals, "latest_check": latest, "runs": runs, "days": days,
         "top_mods": top_mods, "maps": maps, "perspective": persp, "kinds": kinds, "trust": trust,
-        "farms": farm_totals, "real_server_name_scripts": names,
+        "farms": farm_totals, "diagnostics": diag, "real_server_name_scripts": names,
     }
     return json.loads(json.dumps(data, default=_jsonable))
 

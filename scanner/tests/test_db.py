@@ -56,7 +56,7 @@ def test_scan_results_round_trip(conn):
         cur.execute("""SELECT players_peak, players_sum, checks, answered_checks, perspective
                        FROM server_snapshots s JOIN servers v ON v.id = s.server_id
                        WHERE v.ip = '1.2.3.4'""")
-        assert cur.fetchone() == (30, 42, 2, 2, "1PP")
+        assert cur.fetchone() == (10, 20, 2, 2, "1PP")  # lower of own (12, 30) and Steam (10)
         cur.execute("""SELECT checks, answered_checks FROM server_snapshots s
                        JOIN servers v ON v.id = s.server_id WHERE v.ip = '5.6.7.8'""")
         assert cur.fetchone() == (2, 0)
@@ -94,10 +94,10 @@ def test_analysis_round_trip(conn):
 
     good = steam.ListedServer("1.1.1.1", 27016, 2302, "100", "Good one", "enoch", "1.28.1", 20, 60, "")
     copy = steam.ListedServer("1.1.1.1", 27116, 2402, "100", "Good one", "enoch", "1.28.1", 0, 60, "")
-    fake = steam.ListedServer("2.2.2.2", 27016, 2302, "200", "Fake full", "enoch", "1.28.1", 60, 60, "")
+    fake = steam.ListedServer("2.2.2.2", 27016, 2302, "200", "Fake full", "enoch", "1.28.1", 0, 60, "")
     ghost = steam.ListedServer("3.3.3.3", 27016, 2302, None, "Ghost", "enoch", "1.28.1", 0, 60, "")
     _write_results(conn, [Result(good, info("Good one", 20)), Result(copy, info("Good one", 0)),
-                          Result(fake, info("Fake full", 0)), Result(ghost)], now, with_mods=False)
+                          Result(fake, info("Fake full", 60)), Result(ghost)], now, with_mods=False)
 
     summary = analysis.run(conn, now)
     assert summary["servers"] == 4 and summary["duplicates"] == 1
@@ -107,7 +107,10 @@ def test_analysis_round_trip(conn):
         rows = cur.fetchall()
         assert rows[0] == ("1.1.1.1", 27016, 100, False)
         assert rows[1][3] is True                       # the copy points to the main listing
-        assert rows[2][2] == 100 - 35                   # Steam 60 vs server 0
+        assert rows[2][2] == 100 - 35                   # server says 60, Steam lists 0
+        cur.execute("SELECT players_peak FROM server_snapshots s JOIN servers v ON v.id = s.server_id "
+                    "WHERE v.ip = '2.2.2.2'")
+        assert cur.fetchone()[0] == 0                   # stats keep the lower, honest count
         assert rows[3][2] == 100 - 40                   # never answered
         cur.execute("SELECT method, confidence FROM server_links")
         assert cur.fetchall() == [("steam_id", 100)]

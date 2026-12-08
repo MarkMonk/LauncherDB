@@ -97,8 +97,9 @@ def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_playe
         (server_id, now, steam_players, a2s_players, max_players, online,
          t.queue if t else None, t.game_time if t else None),
     )
-    # Count A2S players when the server answered, otherwise Steam's figure.
-    players = a2s_players if a2s_players is not None else (steam_players or 0)
+    # Honest count: the lower of the server's own figure and Steam's (either can be inflated).
+    known = [p for p in (a2s_players, steam_players) if p is not None]
+    players = min(known) if known else 0
     cur.execute(
         """
         INSERT INTO server_snapshots (server_id, date, name, map, version, max_players, perspective,

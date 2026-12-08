@@ -49,6 +49,14 @@ at least `FARM_EMPTY_SHARE` (95%) are empty, counts as a farm:
   `on_farm_ip` (40 points).
 - `daily_stats` and `scan_runs` record farm IPs and farm listings, next to the real server count.
 
+### Player counts
+
+Servers report their player count twice: to Steam's list and in their own reply. Many inflate
+their own reply to rank higher in launchers. On 8 Dec 2026, servers claimed about 735,000 players
+in total, while Steam listed about 21,000 (and Steam counted about 36,000 people playing DayZ).
+Both raw figures are kept in `player_checks`, but every stat (`server_snapshots`,
+`daily_stats.players`) uses the lower of the two.
+
 ### Excluded servers
 
 Servers named in Chinese characters are left out: they are not queried or stored, and each check
@@ -75,7 +83,8 @@ the last day:
   | --- | --- | --- |
   | `on_farm_ip` | 40 | Shares an IP with a server farm |
   | `not_answering` | 40 | Steam lists it, but it didn't answer a direct query in 24 hours |
-  | `inflated_players` | 35 | Steam showed more players than the server's own count on most checks (15 if only some) |
+  | `inflated_players` | 35 | The server's own reply claimed more players than Steam lists on most checks (15 if only some) |
+  | `steam_count_higher` | 10 | Steam listed more players than the server reports, on most checks |
   | `over_capacity` | 30 | More players than slots |
   | `crowded_ip` | 20 / 35 | Empty, on an IP with 25+ / 100+ listings |
   | `outdated_version` | 15 | Older game version than most servers run |

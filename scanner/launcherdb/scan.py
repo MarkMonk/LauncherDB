@@ -206,6 +206,8 @@ async def full_scan() -> None:
                 mod_lists_dzsa=dzsa_used,
                 steam_listed_players=sum(r.listed.players for r in results),
                 a2s_players=sum(r.info.players for r in results if r.info),
+                players=sum(min(r.info.players, r.listed.players) if r.info else r.listed.players
+                            for r in results),
                 steam_total_players=total_players,
                 farm_ips=len(farm_map),
                 farm_listings=sum(f.count for f in farm_map.values()),
