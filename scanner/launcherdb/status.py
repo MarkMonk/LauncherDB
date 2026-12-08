@@ -1,0 +1,102 @@
+"""Compact status summary, written to the log as one JSON line.
+
+The temporary dashboard reads container logs through the Hostinger API, so this
+line is how it sees what is in the database without opening any port.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+
+from . import db
+
+log = logging.getLogger("launcherdb.status")
+MARKER = "LAUNCHERDB_STATUS "
+
+
+def _rows(cur, sql, params=()):
+    cur.execute(sql, params)
+    cols = [d.name for d in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def _jsonable(v):
+    if isinstance(v, (dt.datetime, dt.date)):
+        return v.isoformat()
+    return v
+
+
+def collect() -> dict:
+    conn = db.connect()
+    try:
+        with conn.cursor() as cur:
+            totals = _rows(cur, """
+                SELECT count(*)                                                    AS servers_known,
+                       count(*) FILTER (WHERE last_seen > now() - interval '24 hours')     AS listed_24h,
+                       count(*) FILTER (WHERE last_answered > now() - interval '24 hours') AS answered_24h,
+                       (SELECT count(*) FROM mods)                                 AS mods_known,
+                       (SELECT count(*) FROM mods WHERE status = 'removed')        AS mods_removed
+                FROM servers
+            """)[0]
+
+            latest = _rows(cur, """
+                WITH last AS (SELECT max(checked_at) AS t FROM player_checks)
+                SELECT (SELECT t FROM last)                     AS checked_at,
+                       count(*)                                 AS servers,
+                       count(*) FILTER (WHERE online)           AS online,
+                       coalesce(sum(a2s_players), 0)            AS a2s_players,
+                       coalesce(sum(steam_players), 0)          AS steam_players,
+                       count(*) FILTER (WHERE online AND a2s_players IS NOT NULL
+                                        AND steam_players > a2s_players + 10) AS steam_higher_by_10
+                FROM player_checks WHERE checked_at = (SELECT t FROM last)
+            """)[0]
+
+            runs = _rows(cur, """
+                SELECT id, kind, started_at, finished_at, servers_listed, servers_answered,
+                       rules_decoded, dzsa_used, mods_fetched, error
+                FROM scan_runs ORDER BY id DESC LIMIT 8
+            """)
+
+            days = _rows(cur, """
+                SELECT date, servers_listed, servers_answered, mod_lists_a2s, mod_lists_dzsa,
+                       steam_listed_players, a2s_players, steam_total_players
+                FROM daily_stats ORDER BY date DESC LIMIT 14
+            """)
+
+            top_mods = _rows(cur, """
+                WITH d AS (SELECT max(date) AS date FROM server_mods)
+                SELECT m.workshop_id, coalesce(m.title, m.name_on_servers) AS title,
+                       count(*) AS servers, m.subscribers, m.file_size
+                FROM server_mods sm JOIN mods m ON m.workshop_id = sm.mod_id
+                WHERE sm.date = (SELECT date FROM d)
+                GROUP BY m.workshop_id ORDER BY servers DESC LIMIT 15
+            """)
+
+            maps = _rows(cur, """
+                SELECT coalesce(nullif(map, ''), 'unknown') AS map, count(*) AS servers
+                FROM servers WHERE last_seen > now() - interval '24 hours'
+                GROUP BY 1 ORDER BY 2 DESC LIMIT 10
+            """)
+
+            persp = _rows(cur, """
+                SELECT coalesce(perspective, 'unknown') AS perspective, count(*) AS servers
+                FROM server_snapshots WHERE date = (SELECT max(date) FROM server_snapshots)
+                GROUP BY 1 ORDER BY 2 DESC
+            """)
+    finally:
+        conn.close()
+
+    data = {
+        "generated_at": dt.datetime.now(dt.timezone.utc),
+        "totals": totals, "latest_check": latest, "runs": runs, "days": days,
+        "top_mods": top_mods, "maps": maps, "perspective": persp,
+    }
+    return json.loads(json.dumps(data, default=_jsonable))
+
+
+def log_status() -> None:
+    try:
+        log.info(MARKER + json.dumps(collect(), separators=(",", ":")))
+    except Exception:  # noqa: BLE001 - status must never break scanning
+        log.exception("Could not build status summary")

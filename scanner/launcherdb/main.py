@@ -11,7 +11,7 @@ import time
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from . import config, db, scan
+from . import config, db, scan, status
 
 log = logging.getLogger("launcherdb")
 _lock = threading.Lock()  # never run two scans at once
@@ -25,6 +25,7 @@ def _run(kind: str) -> None:
         asyncio.run(scan.full_scan() if kind == "full" else scan.light_check())
     finally:
         _lock.release()
+    status.log_status()
 
 
 def _wait_for_db(tries: int = 30) -> None:
@@ -61,6 +62,8 @@ def serve() -> None:
                   args=["full"], id="full", max_instances=1, coalesce=True)
     sched.add_job(_run, CronTrigger.from_crontab(config.LIGHT_CHECK_CRON, timezone="UTC"),
                   args=["light"], id="light", max_instances=1, coalesce=True)
+    sched.add_job(status.log_status, "interval", minutes=15, id="status", max_instances=1,
+                  coalesce=True, next_run_time=dt.datetime.now(dt.timezone.utc))
     if config.RUN_FULL_SCAN_ON_START and not _full_scan_done_today():
         sched.add_job(_run, "date", run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5),
                       args=["full"], id="startup-full")
@@ -72,9 +75,13 @@ def serve() -> None:
 def main() -> None:
     logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("apscheduler").setLevel(logging.WARNING)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "serve"
     if cmd == "serve":
         serve()
+    elif cmd == "status":
+        _wait_for_db()
+        print(status.MARKER + __import__("json").dumps(status.collect(), indent=2))
     elif cmd == "init-db":
         _wait_for_db()
     elif cmd in ("full", "light"):
