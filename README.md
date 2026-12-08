@@ -37,7 +37,7 @@ STEAM_API_KEY=...       # https://steamcommunity.com/dev/apikey
 docker compose up -d
 ```
 
-On Hostinger, the Docker Manager builds the scanner straight from this repository (`main` branch).
+The scanner image is built and tested by GitHub Actions on every push to `main` and published to `ghcr.io/markmonk/launcherdb-scanner`. Redeploying the project pulls the newest image.
 
 ### Useful commands (on the server)
 

@@ -23,9 +23,9 @@ services:
       retries: 10
 
   scanner:
-    build:
-      context: https://github.com/MarkMonk/LauncherDB.git#main:scanner
-    image: launcherdb-scanner:latest
+    # Built and published by .github/workflows/scanner-image.yml on every push to main.
+    image: ghcr.io/markmonk/launcherdb-scanner:latest
+    pull_policy: always
     restart: unless-stopped
     depends_on:
       postgres:
