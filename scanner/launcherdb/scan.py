@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from . import a2s, config, db, dayz_rules, dayz_tags, dzsa, maps, steam
+from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, maps, steam
 
 log = logging.getLogger(__name__)
 GAME = "dayz"
@@ -92,6 +92,15 @@ async def _dzsa_pass(client: httpx.AsyncClient, results: list[Result]) -> int:
     return used
 
 
+def _analyse(conn) -> None:
+    """Phase 2 after a scan. A failure here must never undo or fail the scan itself."""
+    try:
+        analysis.run(conn)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Trust analysis failed")
+
+
 def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: bool) -> None:
     with conn.cursor() as cur:
         for r in results:
@@ -169,6 +178,7 @@ async def full_scan() -> None:
                       servers_answered=answered, rules_decoded=decoded, dzsa_used=dzsa_used,
                       mods_fetched=len(items))
         log.info("Full scan %d done", run_id)
+        _analyse(conn)
     except Exception as e:
         log.exception("Full scan %d failed", run_id)
         conn.rollback()
@@ -193,6 +203,7 @@ async def light_check() -> None:
         db.finish_run(conn, run_id, servers_listed=len(listed), servers_queried=len(results),
                       servers_answered=answered)
         log.info("Light check %d done: %d listed, %d answered", run_id, len(listed), answered)
+        _analyse(conn)
     except Exception as e:
         log.exception("Light check %d failed", run_id)
         conn.rollback()

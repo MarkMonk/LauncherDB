@@ -2,8 +2,8 @@
 
 A free daily database of DayZ servers and mods, with fake and duplicate servers filtered out.
 
-This is **phase 1**: the scanner and the database. The API, the public stats website and the
-trust score come in later phases.
+Phases 1 and 2 are built: the scanner, the database, duplicate detection and the trust score.
+The API and the public stats website come next.
 
 ## What runs
 
@@ -35,6 +35,36 @@ map, the scanner guesses it from the server name.
 Steam server list plus one `A2S_INFO` per server. Records Steam's and the server's own player
 counts side by side, which phase 2 uses to spot fake servers.
 
+### Duplicates and trust score (phase 2)
+
+After every full scan and light check, `analysis.py` recomputes this for every server listed in
+the last day:
+
+- **Duplicates.** Listings are grouped when they share Steam's server ID (confidence 100), or
+  have the same fingerprint (name without clock/queue/player-count parts, map, slots, sorted
+  mod list, version) on the same IP (90) or the same /24 network (75). The busiest listing is
+  the main one; the rest point to it through `servers.main_server_id`, and `server_links` says
+  how each was matched.
+- **Trust score.** Starts at 100, and each warning sign takes points off. Every server's
+  `trust_reasons` lists each one with its points and a plain explanation:
+
+  | Code | Points | Meaning |
+  | --- | --- | --- |
+  | `not_answering` | 40 | Steam lists it, but it didn't answer a direct query in 24 hours |
+  | `inflated_players` | 35 | Steam showed more players than the server's own count on most checks (15 if only some) |
+  | `over_capacity` | 30 | More players than slots |
+  | `crowded_ip` | 20 / 35 | Empty, on an IP with 25+ / 100+ listings |
+  | `outdated_version` | 15 | Older game version than most servers run |
+  | `low_uptime` | 25 / 10 | Answered under 50% / 80% of checks over 7 days (once 3+ days of data exist) |
+  | `empty_all_day` | 5 | No players on any check in 24 hours |
+  | `new_server` | 5 | First seen in the last week (once the database is over a week old) |
+
+  Thresholds are settings (`IP_CROWD`, `IP_CROWD_HIGH`, `INFLATION_MARGIN`,
+  `INFLATION_RATIO`, `TRUST_MIN_HISTORY_DAYS`). The daily score is also kept in
+  `server_snapshots.trust_score`.
+- **Manual override.** `override IP:PORT genuine|fake|clear` (query or game port). It wins over
+  every rule.
+
 ## Deploy
 
 Set two secrets, then start the stack:
@@ -52,6 +82,8 @@ The scanner image is built and tested by GitHub Actions on every push to `main` 
 ```
 docker compose logs -f scanner                      # watch scans
 docker compose exec scanner python -m launcherdb.main light   # run a light check now
+docker compose exec scanner python -m launcherdb.main analyse # recompute duplicates and trust now
+docker compose exec scanner python -m launcherdb.main override 1.2.3.4:2302 fake   # or genuine / clear
 docker compose exec postgres psql -U launcherdb     # look at the data
 ```
 
@@ -59,6 +91,10 @@ docker compose exec postgres psql -U launcherdb     # look at the data
 SELECT kind, started_at, finished_at, servers_listed, servers_answered,
        rules_decoded, dzsa_used, mods_fetched, error
 FROM scan_runs ORDER BY id DESC LIMIT 10;
+
+-- lowest-trust servers and why
+SELECT host(ip), game_port, current_name, trust_score, trust_reasons
+FROM servers WHERE last_seen > now() - interval '1 day' ORDER BY trust_score LIMIT 20;
 ```
 
 ## Tests

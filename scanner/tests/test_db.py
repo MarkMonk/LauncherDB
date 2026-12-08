@@ -80,3 +80,42 @@ def test_scan_results_round_trip(conn):
                        WHERE v.ip = '1.2.3.4' ORDER BY checked_at""")
         assert cur.fetchall() == [(3, None), (7, "12:30")]
     assert db.mods_needing_details(conn) == []
+
+
+def test_analysis_round_trip(conn):
+    from launcherdb import a2s, analysis, steam
+    from launcherdb.scan import Result, _write_results
+
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+    def info(name, players):
+        return a2s.ServerInfo(name, "enoch", "dayz", "DayZ", 0, players, 60, 0, "d", "l", False, True,
+                              "1.28.1", game_port=2302, keywords="battleye,privHive")
+
+    good = steam.ListedServer("1.1.1.1", 27016, 2302, "100", "Good one", "enoch", "1.28.1", 20, 60, "")
+    copy = steam.ListedServer("1.1.1.1", 27116, 2402, "100", "Good one", "enoch", "1.28.1", 0, 60, "")
+    fake = steam.ListedServer("2.2.2.2", 27016, 2302, "200", "Fake full", "enoch", "1.28.1", 60, 60, "")
+    ghost = steam.ListedServer("3.3.3.3", 27016, 2302, None, "Ghost", "enoch", "1.28.1", 0, 60, "")
+    _write_results(conn, [Result(good, info("Good one", 20)), Result(copy, info("Good one", 0)),
+                          Result(fake, info("Fake full", 0)), Result(ghost)], now, with_mods=False)
+
+    summary = analysis.run(conn, now)
+    assert summary["servers"] == 4 and summary["duplicates"] == 1
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT host(ip), query_port, trust_score, main_server_id IS NOT NULL FROM servers ORDER BY ip, query_port")
+        rows = cur.fetchall()
+        assert rows[0] == ("1.1.1.1", 27016, 100, False)
+        assert rows[1][3] is True                       # the copy points to the main listing
+        assert rows[2][2] == 100 - 35                   # Steam 60 vs server 0
+        assert rows[3][2] == 100 - 40                   # never answered
+        cur.execute("SELECT method, confidence FROM server_links")
+        assert cur.fetchall() == [("steam_id", 100)]
+        cur.execute("SELECT count(trust_score) FROM server_snapshots")
+        assert cur.fetchone()[0] == 4
+
+    assert analysis.set_override(conn, "2.2.2.2:2302", "genuine") == 1   # by game port
+    analysis.run(conn, now)
+    with conn.cursor() as cur:
+        cur.execute("SELECT trust_score, trust_reasons->0->>'code' FROM servers WHERE ip = '2.2.2.2'")
+        assert cur.fetchone() == (100, "override")

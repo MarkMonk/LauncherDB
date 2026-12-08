@@ -1,0 +1,408 @@
+"""Phase 2: duplicate detection and trust score.
+
+Runs after every full scan and light check, over every server Steam listed in the last
+day. Everything is recomputed each time from what is in the database, so thresholds can
+be tuned and the scores follow on the next run.
+
+Duplicates
+    Two listings are the same server when they share Steam's server ID, or when their
+    fingerprint (name, map, max players, mod list, version) matches and they sit on the
+    same IP or the same /24 network. Each group keeps one main server (most players, then
+    the oldest); the others point to it through `servers.main_server_id`, and
+    `server_links` records how they were matched and how sure that is.
+
+Trust score
+    Starts at 100; each warning sign takes points off and is listed in
+    `servers.trust_reasons` with its code, points and a plain explanation. A manual
+    override ('genuine' or 'fake') wins over everything.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import ipaddress
+import logging
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+from psycopg.types.json import Jsonb
+
+from . import config
+
+log = logging.getLogger(__name__)
+
+# Points taken off for each warning sign.
+POINTS = {
+    "not_answering": 40,
+    "inflated_players": 35,          # Steam count higher than the server's own on most checks
+    "inflated_players_once": 15,     # ... on some checks
+    "over_capacity": 30,
+    "crowded_ip_high": 35,
+    "crowded_ip": 20,
+    "outdated_version": 15,
+    "low_uptime": 25,
+    "patchy_uptime": 10,
+    "empty_all_day": 5,
+    "new_server": 5,
+}
+
+
+@dataclass
+class ServerFacts:
+    id: int
+    ip: str
+    query_port: int
+    steam_id: str | None
+    name: str
+    map_name: str | None
+    version: str | None
+    override: str | None
+    first_seen: dt.datetime
+    last_answered: dt.datetime | None
+    max_players: int | None = None
+    steam_players: int | None = None   # latest check
+    a2s_players: int | None = None     # latest check
+    checks_24h: int = 0
+    answered_24h: int = 0
+    inflated_24h: int = 0
+    peak_24h: int | None = None
+    checks_7d: int = 0
+    answered_7d: int = 0
+    days_7d: int = 0
+    mods: list[int] = field(default_factory=list)
+
+
+@dataclass
+class Link:
+    main_id: int
+    method: str
+    confidence: int
+    detail: str
+
+
+# ---------------------------------------------------------------- fingerprints
+
+_TIME = re.compile(r"\b\d{1,2}:\d{2}\b")
+_COUNTS = re.compile(r"\b\d+\s*/\s*\d+\b")                      # "12/60"
+_QUEUE = re.compile(r"\bq(?:ueue)?\s*[:\-]?\s*\d+\b", re.I)      # "queue: 5", "Q 3"
+_NON_WORD = re.compile(r"[^\w]+", re.UNICODE)
+
+
+def normalize_name(name: str | None) -> str:
+    """Server name without the parts that change from check to check."""
+    s = (name or "").lower()
+    s = _TIME.sub(" ", s)
+    s = _COUNTS.sub(" ", s)
+    s = _QUEUE.sub(" ", s)
+    return " ".join(_NON_WORD.sub(" ", s).split())
+
+
+def fingerprint(f: ServerFacts) -> str | None:
+    name = normalize_name(f.name)
+    if len(name) < 6:
+        return None  # too generic to identify a server
+    data = "|".join([
+        name, (f.map_name or "").lower(), str(f.max_players or 0),
+        ",".join(str(m) for m in sorted(f.mods)), f.version or "",
+    ])
+    return hashlib.sha256(data.encode()).hexdigest()[:32]
+
+
+def network_of(ip: str) -> str:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    prefix = 24 if addr.version == 4 else 48
+    return str(ipaddress.ip_network(f"{ip}/{prefix}", strict=False))
+
+
+# ---------------------------------------------------------------- duplicates
+
+def _main_key(f: ServerFacts):
+    # Best first: marked genuine, most players, answering, oldest, lowest id.
+    players = max(f.peak_24h or 0, f.a2s_players or 0)
+    return (f.override == "genuine", players, f.answered_24h > 0, -f.first_seen.timestamp(), -f.id)
+
+
+def find_duplicates(facts: list[ServerFacts], prints: dict[int, str | None]) -> dict[int, Link]:
+    """Server id -> link to its main server, for every server that is a duplicate."""
+    by_id = {f.id: f for f in facts}
+    parent = {f.id: f.id for f in facts}
+    best_edge: dict[int, tuple[int, str, str]] = {}  # id -> (confidence, method, detail)
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def join(a, b, conf, method, detail):
+        parent[find(a)] = find(b)
+        for x in (a, b):
+            if x not in best_edge or best_edge[x][0] < conf:
+                best_edge[x] = (conf, method, detail)
+
+    def join_all(groups, conf, method, detail_fn):
+        for key, ids in groups.items():
+            if len(ids) < 2:
+                continue
+            for other in ids[1:]:
+                join(ids[0], other, conf, method, detail_fn(key, len(ids)))
+
+    by_steam: dict[str, list[int]] = defaultdict(list)
+    by_print_ip: dict[tuple, list[int]] = defaultdict(list)
+    by_print_net: dict[tuple, list[int]] = defaultdict(list)
+    for f in facts:
+        if f.override == "fake":
+            continue
+        if f.steam_id:
+            by_steam[f.steam_id].append(f.id)
+        fp = prints.get(f.id)
+        if fp:
+            by_print_ip[(fp, f.ip)].append(f.id)
+            by_print_net[(fp, network_of(f.ip))].append(f.id)
+
+    join_all(by_steam, 100, "steam_id",
+             lambda k, n: f"{n} addresses report the same Steam server ID")
+    join_all(by_print_ip, 90, "fingerprint_same_ip",
+             lambda k, n: f"{n} listings on {k[1]} with the same name, map, slots, mods and version")
+    join_all(by_print_net, 75, "fingerprint_same_network",
+             lambda k, n: f"{n} listings on network {k[1]} "
+                          "with the same name, map, slots, mods and version")
+
+    groups: dict[int, list[int]] = defaultdict(list)
+    for f in facts:
+        groups[find(f.id)].append(f.id)
+
+    links: dict[int, Link] = {}
+    for ids in groups.values():
+        if len(ids) < 2:
+            continue
+        main = max(ids, key=lambda i: _main_key(by_id[i]))
+        for i in ids:
+            if i == main:
+                continue
+            conf, method, detail = best_edge[i]
+            links[i] = Link(main, method, conf, detail)
+    return links
+
+
+# ---------------------------------------------------------------- trust score
+
+def _version_key(v: str | None) -> tuple[int, int] | None:
+    m = re.match(r"^\s*(\d+)\.(\d+)", v or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+@dataclass
+class Context:
+    now: dt.datetime
+    ip_counts: Counter
+    current_version: tuple[int, int] | None
+    data_since: dt.datetime   # first scan in the database
+
+
+def build_context(facts: list[ServerFacts], now: dt.datetime, data_since: dt.datetime) -> Context:
+    versions = Counter(v for f in facts if f.answered_24h and (v := _version_key(f.version)))
+    current = versions.most_common(1)[0][0] if versions else None
+    return Context(now, Counter(f.ip for f in facts), current, data_since)
+
+
+def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
+    if f.override == "fake":
+        return 0, [{"code": "override", "points": 100, "detail": "Marked fake by hand"}]
+    if f.override == "genuine":
+        return 100, [{"code": "override", "points": 0, "detail": "Marked genuine by hand"}]
+
+    reasons: list[dict] = []
+
+    def add(code, detail):
+        reasons.append({"code": code, "points": POINTS[code], "detail": detail})
+
+    answered_recently = f.last_answered is not None and f.last_answered > ctx.now - dt.timedelta(hours=24)
+    if f.answered_24h == 0 and not answered_recently:
+        add("not_answering", "Listed by Steam but did not answer a direct query in the last 24 hours")
+
+    answered_checks = max(f.answered_24h, 1)
+    if f.inflated_24h:
+        latest = (f"latest: Steam {f.steam_players}, server {f.a2s_players}"
+                  if f.steam_players is not None and f.a2s_players is not None else "")
+        if f.inflated_24h * 2 >= answered_checks:
+            add("inflated_players", f"Steam showed more players than the server itself on "
+                                    f"{f.inflated_24h} of {f.answered_24h} checks ({latest})")
+        else:
+            add("inflated_players_once", f"Steam showed more players than the server itself on "
+                                         f"{f.inflated_24h} of {f.answered_24h} checks ({latest})")
+
+    if f.max_players and f.max_players > 0:
+        top = max(f.a2s_players or 0, f.steam_players or 0)
+        if top > f.max_players:
+            add("over_capacity", f"{top} players reported on a {f.max_players}-slot server")
+
+    empty = (f.peak_24h or 0) == 0 and (f.steam_players or 0) == 0
+    on_ip = ctx.ip_counts[f.ip]
+    if empty and on_ip >= config.IP_CROWD_HIGH:
+        add("crowded_ip_high", f"Empty, and one of {on_ip} servers listed on {f.ip}")
+    elif empty and on_ip >= config.IP_CROWD:
+        add("crowded_ip", f"Empty, and one of {on_ip} servers listed on {f.ip}")
+
+    vk = _version_key(f.version)
+    if vk and ctx.current_version and vk < ctx.current_version:
+        add("outdated_version", f"Runs {f.version}; most servers run "
+                                f"{ctx.current_version[0]}.{ctx.current_version[1]}")
+
+    if f.days_7d >= config.TRUST_MIN_HISTORY_DAYS and f.checks_7d:
+        ratio = f.answered_7d / f.checks_7d
+        if ratio < 0.5:
+            add("low_uptime", f"Answered {ratio:.0%} of checks over the last {f.days_7d} days")
+        elif ratio < 0.8:
+            add("patchy_uptime", f"Answered {ratio:.0%} of checks over the last {f.days_7d} days")
+
+    if f.answered_24h >= 3 and (f.peak_24h or 0) == 0:
+        add("empty_all_day", f"No players on any of {f.answered_24h} checks in the last 24 hours")
+
+    # Only once the database is older than a week, otherwise every server looks new.
+    week = dt.timedelta(days=7)
+    if ctx.now - ctx.data_since > week and f.first_seen > ctx.now - week:
+        add("new_server", f"First seen {f.first_seen:%Y-%m-%d}")
+
+    total = 100 - sum(r["points"] for r in reasons)
+    return max(0, min(100, total)), reasons
+
+
+# ---------------------------------------------------------------- database
+
+_FACTS_SQL = """
+WITH active AS (
+    SELECT * FROM servers WHERE game = 'dayz' AND last_seen > %(now)s - interval '26 hours'
+),
+latest AS (
+    SELECT DISTINCT ON (server_id) server_id, steam_players, a2s_players, max_players
+    FROM player_checks WHERE checked_at > %(now)s - interval '26 hours'
+    ORDER BY server_id, checked_at DESC
+),
+day AS (
+    SELECT server_id,
+           count(*)                                AS checks,
+           count(*) FILTER (WHERE online)          AS answered,
+           count(*) FILTER (WHERE online AND a2s_players IS NOT NULL
+                            AND steam_players > a2s_players
+                                + GREATEST(%(margin)s, a2s_players * %(ratio)s)) AS inflated,
+           max(a2s_players)                        AS peak
+    FROM player_checks WHERE checked_at > %(now)s - interval '24 hours'
+    GROUP BY server_id
+),
+week AS (
+    SELECT server_id, sum(checks) AS checks, sum(answered_checks) AS answered, count(*) AS days
+    FROM server_snapshots WHERE date > (%(now)s::date - 7)
+    GROUP BY server_id
+),
+mod_day AS (
+    SELECT server_id, max(date) AS date FROM server_mods
+    WHERE date > (%(now)s::date - 3) GROUP BY server_id
+),
+mods AS (
+    SELECT sm.server_id, array_agg(sm.mod_id ORDER BY sm.mod_id) AS mods
+    FROM server_mods sm JOIN mod_day d ON d.server_id = sm.server_id AND d.date = sm.date
+    GROUP BY sm.server_id
+)
+SELECT a.id, host(a.ip), a.query_port, a.steam_id, coalesce(a.current_name, ''), a.map_name,
+       a.version, a.override, a.first_seen, a.last_answered,
+       l.max_players, l.steam_players, l.a2s_players,
+       coalesce(d.checks, 0), coalesce(d.answered, 0), coalesce(d.inflated, 0), d.peak,
+       coalesce(w.checks, 0), coalesce(w.answered, 0), coalesce(w.days, 0),
+       coalesce(m.mods, '{}')
+FROM active a
+LEFT JOIN latest l ON l.server_id = a.id
+LEFT JOIN day d    ON d.server_id = a.id
+LEFT JOIN week w   ON w.server_id = a.id
+LEFT JOIN mods m   ON m.server_id = a.id
+"""
+
+
+def load_facts(conn, now: dt.datetime) -> list[ServerFacts]:
+    with conn.cursor() as cur:
+        cur.execute(_FACTS_SQL, {"now": now, "margin": config.INFLATION_MARGIN,
+                                 "ratio": config.INFLATION_RATIO})
+        return [ServerFacts(*row[:17], checks_7d=int(row[17]), answered_7d=int(row[18]),
+                            days_7d=int(row[19]), mods=list(row[20]))
+                for row in cur.fetchall()]
+
+
+def _data_since(conn) -> dt.datetime | None:
+    with conn.cursor() as cur:
+        cur.execute("SELECT min(started_at) FROM scan_runs")
+        return cur.fetchone()[0]
+
+
+def run(conn, now: dt.datetime | None = None) -> dict:
+    """Recompute duplicates and trust scores. Returns a short summary."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    facts = load_facts(conn, now)
+    if not facts:
+        return {"servers": 0}
+    prints = {f.id: fingerprint(f) for f in facts}
+    links = find_duplicates(facts, prints)
+    ctx = build_context(facts, now, _data_since(conn) or now)
+
+    rows = []
+    buckets = Counter()
+    for f in facts:
+        s, reasons = score(f, ctx)
+        link = links.get(f.id)
+        rows.append((s, Jsonb(reasons), link.main_id if link else None, prints[f.id], now, f.id))
+        buckets["80+" if s >= 80 else "50-79" if s >= 50 else "20-49" if s >= 20 else "0-19"] += 1
+
+    with conn.cursor() as cur:
+        cur.executemany(
+            """UPDATE servers SET trust_score = %s, trust_reasons = %s, main_server_id = %s,
+                                  fingerprint = %s, trust_updated_at = %s
+               WHERE id = %s""",
+            rows,
+        )
+        cur.executemany(
+            """UPDATE server_snapshots SET trust_score = %s
+               WHERE server_id = %s AND date = %s::date""",
+            [(r[0], r[5], now) for r in rows],
+        )
+        ids = [f.id for f in facts]
+        cur.execute("DELETE FROM server_links WHERE server_id = ANY(%s) AND NOT (server_id = ANY(%s))",
+                    (ids, list(links)))
+        cur.executemany(
+            """INSERT INTO server_links (server_id, main_server_id, method, confidence, detail,
+                                         first_detected, last_detected)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (server_id) DO UPDATE SET
+                   main_server_id = EXCLUDED.main_server_id, method = EXCLUDED.method,
+                   confidence = EXCLUDED.confidence, detail = EXCLUDED.detail,
+                   last_detected = EXCLUDED.last_detected,
+                   first_detected = CASE WHEN server_links.main_server_id = EXCLUDED.main_server_id
+                                         THEN server_links.first_detected
+                                         ELSE EXCLUDED.first_detected END""",
+            [(sid, l.main_id, l.method, l.confidence, l.detail, now, now) for sid, l in links.items()],
+        )
+    conn.commit()
+
+    summary = {"servers": len(facts), "duplicates": len(links),
+               "duplicate_methods": dict(Counter(l.method for l in links.values())),
+               "scores": dict(buckets)}
+    log.info("Trust analysis: %s", summary)
+    return summary
+
+
+def set_override(conn, address: str, value: str | None) -> int:
+    """Mark a server 'genuine' or 'fake' by hand (None clears it). Returns rows changed."""
+    ip, _, port = address.rpartition(":")
+    with conn.cursor() as cur:
+        # Accept the query port or the game port (the one players join with).
+        cur.execute("UPDATE servers SET override = %s WHERE ip = %s::inet AND query_port = %s",
+                    (value, ip, int(port)))
+        n = cur.rowcount
+        if n == 0:
+            cur.execute("UPDATE servers SET override = %s WHERE ip = %s::inet AND game_port = %s",
+                        (value, ip, int(port)))
+            n = cur.rowcount
+    conn.commit()
+    return n

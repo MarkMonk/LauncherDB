@@ -1,4 +1,11 @@
-"""Entry point: `python -m launcherdb.main [serve|full|light|init-db]`."""
+"""Entry point: `python -m launcherdb.main COMMAND`.
+
+    serve                          scheduler (default)
+    full | light                   run a full scan / light check now
+    analyse                        recompute duplicates and trust scores now
+    override IP:PORT genuine|fake|clear   mark a server by hand
+    status | init-db
+"""
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +18,7 @@ import time
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from . import config, db, scan, status
+from . import analysis, config, db, scan, status
 
 log = logging.getLogger("launcherdb")
 _lock = threading.Lock()  # never run two scans at once
@@ -84,6 +91,21 @@ def main() -> None:
         print(status.MARKER + __import__("json").dumps(status.collect(), indent=2))
     elif cmd == "init-db":
         _wait_for_db()
+    elif cmd == "analyse":
+        _wait_for_db()
+        conn = db.connect()
+        print(analysis.run(conn))
+        conn.close()
+    elif cmd == "override":
+        if len(sys.argv) != 4 or sys.argv[3] not in ("genuine", "fake", "clear"):
+            raise SystemExit("Usage: override IP:PORT genuine|fake|clear")
+        _wait_for_db()
+        conn = db.connect()
+        n = analysis.set_override(conn, sys.argv[2], None if sys.argv[3] == "clear" else sys.argv[3])
+        print(f"{n} server(s) updated")
+        if n:
+            print(analysis.run(conn))
+        conn.close()
     elif cmd in ("full", "light"):
         _wait_for_db()
         _run(cmd)

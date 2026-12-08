@@ -93,13 +93,33 @@ def collect() -> dict:
                        count(*) FILTER (WHERE time_accel > 1)          AS faster_days
                 FROM server_snapshots WHERE date = (SELECT max(date) FROM server_snapshots)
             """)[0]
+            trust = _rows(cur, """
+                SELECT count(*) FILTER (WHERE trust_score >= 80)               AS score_80_plus,
+                       count(*) FILTER (WHERE trust_score BETWEEN 50 AND 79)   AS score_50_79,
+                       count(*) FILTER (WHERE trust_score BETWEEN 20 AND 49)   AS score_20_49,
+                       count(*) FILTER (WHERE trust_score < 20)                AS score_0_19,
+                       count(*) FILTER (WHERE main_server_id IS NOT NULL)      AS duplicates,
+                       count(*) FILTER (WHERE override IS NOT NULL)            AS overrides,
+                       max(trust_updated_at)                                   AS updated_at
+                FROM servers WHERE last_seen > now() - interval '24 hours'
+            """)[0]
+            trust["reasons"] = _rows(cur, """
+                SELECT r->>'code' AS code, count(*) AS servers
+                FROM servers, jsonb_array_elements(coalesce(trust_reasons, '[]')) r
+                WHERE last_seen > now() - interval '24 hours'
+                GROUP BY 1 ORDER BY 2 DESC
+            """)
+            trust["duplicate_methods"] = _rows(cur, """
+                SELECT method, count(*) AS servers, round(avg(confidence)) AS confidence
+                FROM server_links GROUP BY 1 ORDER BY 2 DESC
+            """)
     finally:
         conn.close()
 
     data = {
         "generated_at": dt.datetime.now(dt.timezone.utc),
         "totals": totals, "latest_check": latest, "runs": runs, "days": days,
-        "top_mods": top_mods, "maps": maps, "perspective": persp, "kinds": kinds,
+        "top_mods": top_mods, "maps": maps, "perspective": persp, "kinds": kinds, "trust": trust,
     }
     return json.loads(json.dumps(data, default=_jsonable))
 

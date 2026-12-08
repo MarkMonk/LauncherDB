@@ -136,3 +136,23 @@ ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS queue_peak   INTEGER;  -- 
 ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS queue        INTEGER;  -- login queue at this check
 ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS game_time    TEXT;     -- in-game time HH:MM at this check
 CREATE INDEX IF NOT EXISTS servers_map_name_idx ON servers (map_name);
+
+-- Phase 2: duplicates and trust score (recomputed after every scan; see analysis.py).
+ALTER TABLE servers          ADD COLUMN IF NOT EXISTS fingerprint      TEXT;
+ALTER TABLE servers          ADD COLUMN IF NOT EXISTS trust_updated_at TIMESTAMPTZ;
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS trust_score      SMALLINT;
+CREATE INDEX IF NOT EXISTS servers_fingerprint_idx ON servers (fingerprint);
+CREATE INDEX IF NOT EXISTS servers_main_server_idx ON servers (main_server_id);
+CREATE INDEX IF NOT EXISTS servers_trust_idx       ON servers (trust_score);
+
+-- Why a listing counts as a duplicate of another, and how sure that is.
+CREATE TABLE IF NOT EXISTS server_links (
+    server_id       BIGINT      PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+    main_server_id  BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    method          TEXT        NOT NULL,  -- steam_id / fingerprint_same_ip / fingerprint_same_network
+    confidence      SMALLINT    NOT NULL,  -- 0-100
+    detail          TEXT,
+    first_detected  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_detected   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS server_links_main_idx ON server_links (main_server_id);
