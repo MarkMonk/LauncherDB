@@ -1,0 +1,123 @@
+-- LauncherDB schema (phase 1). Safe to run repeatedly.
+
+CREATE TABLE IF NOT EXISTS servers (
+    id              BIGSERIAL PRIMARY KEY,
+    game            TEXT        NOT NULL DEFAULT 'dayz',
+    ip              INET        NOT NULL,
+    query_port      INTEGER     NOT NULL,
+    game_port       INTEGER,
+    steam_id        TEXT,
+    current_name    TEXT,
+    map             TEXT,
+    version         TEXT,
+    first_seen      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_answered   TIMESTAMPTZ,
+    -- Filled in by phase 2 (dedup + trust score)
+    trust_score     SMALLINT,
+    trust_reasons   JSONB,
+    override        TEXT CHECK (override IN ('genuine', 'fake')),
+    main_server_id  BIGINT REFERENCES servers(id),
+    bm_id           TEXT,
+    UNIQUE (game, ip, query_port)
+);
+CREATE INDEX IF NOT EXISTS servers_steam_id_idx ON servers (steam_id);
+CREATE INDEX IF NOT EXISTS servers_last_seen_idx ON servers (last_seen);
+
+CREATE TABLE IF NOT EXISTS server_names (
+    server_id   BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    name        TEXT        NOT NULL,
+    first_seen  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (server_id, name)
+);
+
+-- One row per server per UTC day, updated by every full scan and light check.
+CREATE TABLE IF NOT EXISTS server_snapshots (
+    server_id       BIGINT   NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    date            DATE     NOT NULL,
+    name            TEXT,
+    map             TEXT,
+    version         TEXT,
+    max_players     INTEGER,
+    perspective     TEXT,          -- '1PP', '3PP' or NULL when unknown
+    password        BOOLEAN,
+    players_peak    INTEGER  NOT NULL DEFAULT 0,
+    players_sum     BIGINT   NOT NULL DEFAULT 0,
+    checks          INTEGER  NOT NULL DEFAULT 0,
+    answered_checks INTEGER  NOT NULL DEFAULT 0,
+    PRIMARY KEY (server_id, date)
+);
+
+-- One row per server per check (full scan or light check). Rolled up after ~90 days.
+CREATE TABLE IF NOT EXISTS player_checks (
+    server_id      BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    checked_at     TIMESTAMPTZ NOT NULL,
+    steam_players  INTEGER,
+    a2s_players    INTEGER,
+    max_players    INTEGER,
+    online         BOOLEAN     NOT NULL,
+    PRIMARY KEY (server_id, checked_at)
+);
+CREATE INDEX IF NOT EXISTS player_checks_time_idx ON player_checks (checked_at);
+
+CREATE TABLE IF NOT EXISTS mods (
+    workshop_id          BIGINT PRIMARY KEY,
+    title                TEXT,
+    author_steam_id      TEXT,
+    tags                 TEXT[],
+    file_size            BIGINT,
+    created_at           TIMESTAMPTZ,
+    updated_at           TIMESTAMPTZ,
+    subscribers          INTEGER,
+    lifetime_subscribers INTEGER,
+    favourites           INTEGER,
+    views                INTEGER,
+    status               TEXT,       -- public / removed / banned / unknown
+    name_on_servers      TEXT,       -- name as servers report it
+    first_seen           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    details_fetched_at   TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS mod_dependencies (
+    mod_id           BIGINT NOT NULL REFERENCES mods(workshop_id) ON DELETE CASCADE,
+    requires_mod_id  BIGINT NOT NULL,
+    PRIMARY KEY (mod_id, requires_mod_id)
+);
+
+-- Which mods each server ran on each day, in load order.
+CREATE TABLE IF NOT EXISTS server_mods (
+    server_id   BIGINT  NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    mod_id      BIGINT  NOT NULL REFERENCES mods(workshop_id) ON DELETE CASCADE,
+    date        DATE    NOT NULL,
+    load_order  INTEGER NOT NULL,
+    source      TEXT    NOT NULL,   -- 'a2s' or 'dzsa'
+    PRIMARY KEY (server_id, mod_id, date)
+);
+CREATE INDEX IF NOT EXISTS server_mods_mod_date_idx ON server_mods (mod_id, date);
+
+CREATE TABLE IF NOT EXISTS daily_stats (
+    date                 DATE PRIMARY KEY,
+    servers_listed       INTEGER,
+    servers_answered     INTEGER,
+    mod_lists_a2s        INTEGER,
+    mod_lists_dzsa       INTEGER,
+    steam_listed_players INTEGER,   -- sum of Steam-reported players
+    a2s_players          INTEGER,   -- sum of directly queried players
+    steam_total_players  INTEGER,   -- Steam's own concurrent count for DayZ
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS scan_runs (
+    id              BIGSERIAL PRIMARY KEY,
+    kind            TEXT        NOT NULL,   -- 'full' or 'light'
+    started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at     TIMESTAMPTZ,
+    servers_listed  INTEGER,
+    servers_queried INTEGER,
+    servers_answered INTEGER,
+    rules_decoded   INTEGER,
+    dzsa_used       INTEGER,
+    mods_fetched    INTEGER,
+    error           TEXT
+);

@@ -1,0 +1,197 @@
+"""Full daily scan and light player-count check."""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import logging
+from dataclasses import dataclass, field
+
+import httpx
+
+from . import a2s, config, db, dayz_rules, dzsa, steam
+
+log = logging.getLogger(__name__)
+GAME = "dayz"
+
+
+@dataclass
+class Result:
+    listed: steam.ListedServer
+    info: a2s.ServerInfo | None = None
+    mods: list[tuple[int, str]] | None = None
+    mods_source: str | None = None
+    rules_error: str | None = None
+
+
+def perspective(tags: str) -> str | None:
+    if not tags:
+        return None
+    parts = {t.strip().lower() for t in tags.split(",")}
+    return "1PP" if "no3rd" in parts else "3PP"
+
+
+async def _retry(coro_factory, retries: int):
+    last = None
+    for _ in range(retries + 1):
+        try:
+            return await coro_factory()
+        except (asyncio.TimeoutError, a2s.A2SError, OSError) as e:
+            last = e
+    raise last
+
+
+async def _paced(items, worker, rate: float, concurrency: int):
+    """Start `worker(item)` for every item at `rate` per second, at most `concurrency` at once."""
+    sem = asyncio.Semaphore(concurrency)
+    tasks = []
+
+    async def run(item):
+        async with sem:
+            await worker(item)
+
+    interval = 1.0 / rate if rate > 0 else 0
+    for i, item in enumerate(items):
+        tasks.append(asyncio.create_task(run(item)))
+        if interval:
+            await asyncio.sleep(interval)
+        if i and i % 2000 == 0:
+            log.info("  started %d / %d", i, len(items))
+    await asyncio.gather(*tasks)
+
+
+async def _query_server(res: Result, want_rules: bool) -> None:
+    s = res.listed
+    t = config.QUERY_TIMEOUT
+    try:
+        res.info = await _retry(lambda: a2s.query_info(s.ip, s.query_port, t), config.QUERY_RETRIES)
+    except Exception:  # noqa: BLE001 - offline or not answering
+        return
+    if not want_rules:
+        return
+    try:
+        raw = await _retry(lambda: a2s.query_rules(s.ip, s.query_port, t), config.QUERY_RETRIES)
+        decoded = dayz_rules.decode(raw)
+        res.mods = [(m.workshop_id, m.name) for m in decoded.mods if m.workshop_id > 0]
+        res.mods_source = "a2s"
+    except Exception as e:  # noqa: BLE001
+        res.rules_error = type(e).__name__
+
+
+async def _dzsa_pass(client: httpx.AsyncClient, results: list[Result]) -> int:
+    targets = [r for r in results if r.info and r.mods is None]
+    if not targets or not config.DZSA_ENABLED:
+        return 0
+    log.info("Asking DZSA for %d mod lists A2S couldn't decode", len(targets))
+    used = 0
+
+    async def work(r: Result):
+        nonlocal used
+        mods = await dzsa.get_mods(client, r.listed.ip, r.listed.query_port)
+        if mods is not None:
+            r.mods, r.mods_source = mods, "dzsa"
+            used += 1
+
+    await _paced(targets, work, config.DZSA_RATE, 5)
+    return used
+
+
+def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: bool) -> None:
+    with conn.cursor() as cur:
+        for r in results:
+            s, info = r.listed, r.info
+            sid = db.upsert_server(
+                cur, GAME, s.ip, s.query_port, s.game_port or (info.game_port if info else None),
+                s.steam_id or (str(info.steam_id) if info and info.steam_id else None),
+                (info.name if info else s.name), (info.map if info else s.map).lower(),
+                (info.version if info else s.version), now, answered=info is not None,
+            )
+            db.record_check(
+                cur, sid, now,
+                steam_players=s.players,
+                a2s_players=info.players if info else None,
+                max_players=info.max_players if info else s.max_players,
+                online=info is not None,
+                name=info.name if info else s.name,
+                map_=(info.map if info else s.map).lower(),
+                version=info.version if info else s.version,
+                perspective=perspective((info.keywords if info and info.keywords else s.gametype)),
+                password=info.password if info else None,
+            )
+            if with_mods and r.mods is not None:
+                db.record_mods(cur, sid, now.date(), r.mods, r.mods_source)
+    conn.commit()
+
+
+async def full_scan() -> None:
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    conn = db.connect()
+    run_id = db.start_run(conn, "full")
+    log.info("Full scan %d starting", run_id)
+    try:
+        async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
+            listed = await steam.get_server_list(client)
+            log.info("Steam lists %d DayZ servers", len(listed))
+            results = [Result(s) for s in listed]
+            await _paced(results, lambda r: _query_server(r, want_rules=True),
+                         config.QUERY_RATE, config.QUERY_CONCURRENCY)
+            answered = sum(1 for r in results if r.info)
+            decoded = sum(1 for r in results if r.mods_source == "a2s")
+            log.info("%d answered, %d mod lists decoded from A2S", answered, decoded)
+
+            dzsa_used = await _dzsa_pass(client, results)
+            _write_results(conn, results, now, with_mods=True)
+
+            ids = db.mods_needing_details(conn)
+            log.info("Fetching Workshop details for %d mods", len(ids))
+            items = await steam.get_workshop_details(client, ids)
+            db.save_workshop_items(conn, items)
+
+            total_players = await steam.get_current_players(client)
+            db.save_daily_stats(
+                conn, now.date(),
+                servers_listed=len(listed),
+                servers_answered=answered,
+                mod_lists_a2s=decoded,
+                mod_lists_dzsa=dzsa_used,
+                steam_listed_players=sum(r.listed.players for r in results),
+                a2s_players=sum(r.info.players for r in results if r.info),
+                steam_total_players=total_players,
+            )
+            removed = db.roll_up_old_checks(conn)
+            if removed:
+                log.info("Removed %d player checks older than 90 days", removed)
+
+        db.finish_run(conn, run_id, servers_listed=len(listed), servers_queried=len(results),
+                      servers_answered=answered, rules_decoded=decoded, dzsa_used=dzsa_used,
+                      mods_fetched=len(items))
+        log.info("Full scan %d done", run_id)
+    except Exception as e:
+        log.exception("Full scan %d failed", run_id)
+        conn.rollback()
+        db.finish_run(conn, run_id, error=f"{type(e).__name__}: {e}")
+    finally:
+        conn.close()
+
+
+async def light_check() -> None:
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    conn = db.connect()
+    run_id = db.start_run(conn, "light")
+    log.info("Light check %d starting", run_id)
+    try:
+        async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
+            listed = await steam.get_server_list(client)
+            results = [Result(s) for s in listed]
+            await _paced(results, lambda r: _query_server(r, want_rules=False),
+                         config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
+            answered = sum(1 for r in results if r.info)
+            _write_results(conn, results, now, with_mods=False)
+        db.finish_run(conn, run_id, servers_listed=len(listed), servers_queried=len(results),
+                      servers_answered=answered)
+        log.info("Light check %d done: %d listed, %d answered", run_id, len(listed), answered)
+    except Exception as e:
+        log.exception("Light check %d failed", run_id)
+        conn.rollback()
+        db.finish_run(conn, run_id, error=f"{type(e).__name__}: {e}")
+    finally:
+        conn.close()

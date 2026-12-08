@@ -1,0 +1,212 @@
+"""Minimal asyncio client for Steam's A2S_INFO and A2S_RULES queries.
+
+Handles the challenge handshake and Source-style split packets, which is all
+DayZ servers use. Compressed split packets (GoldSource / bz2) are not supported.
+"""
+from __future__ import annotations
+
+import asyncio
+import struct
+from dataclasses import dataclass, field
+
+SINGLE = b"\xff\xff\xff\xff"
+SPLIT = b"\xfe\xff\xff\xff"
+
+A2S_INFO_REQUEST = SINGLE + b"TSource Engine Query\x00"
+A2S_RULES_HEADER = SINGLE + b"V"
+NO_CHALLENGE = b"\xff\xff\xff\xff"
+
+INFO_RESPONSE = 0x49  # 'I'
+RULES_RESPONSE = 0x45  # 'E'
+CHALLENGE_RESPONSE = 0x41  # 'A'
+
+
+class A2SError(Exception):
+    pass
+
+
+@dataclass
+class ServerInfo:
+    name: str
+    map: str
+    folder: str
+    game: str
+    app_id: int
+    players: int
+    max_players: int
+    bots: int
+    server_type: str
+    environment: str
+    password: bool
+    vac: bool
+    version: str
+    game_port: int | None = None
+    steam_id: int | None = None
+    keywords: str = ""
+    game_id: int | None = None
+
+
+@dataclass
+class _Reader:
+    data: bytes
+    pos: int = 0
+
+    def byte(self) -> int:
+        if self.pos >= len(self.data):
+            raise A2SError("packet too short")
+        v = self.data[self.pos]
+        self.pos += 1
+        return v
+
+    def unpack(self, fmt: str):
+        size = struct.calcsize(fmt)
+        if self.pos + size > len(self.data):
+            raise A2SError("packet too short")
+        v = struct.unpack_from(fmt, self.data, self.pos)
+        self.pos += size
+        return v[0] if len(v) == 1 else v
+
+    def cstring_bytes(self) -> bytes:
+        end = self.data.find(b"\x00", self.pos)
+        if end < 0:
+            raise A2SError("unterminated string")
+        v = self.data[self.pos:end]
+        self.pos = end + 1
+        return v
+
+    def cstring(self) -> str:
+        return self.cstring_bytes().decode("utf-8", errors="replace")
+
+    def remaining(self) -> int:
+        return len(self.data) - self.pos
+
+
+def parse_info(payload: bytes) -> ServerInfo:
+    """Parse an A2S_INFO response payload (after the 0xFFFFFFFF header)."""
+    r = _Reader(payload)
+    if r.byte() != INFO_RESPONSE:
+        raise A2SError("not an info response")
+    r.byte()  # protocol
+    name = r.cstring()
+    map_ = r.cstring()
+    folder = r.cstring()
+    game = r.cstring()
+    app_id = r.unpack("<H")
+    players = r.byte()
+    max_players = r.byte()
+    bots = r.byte()
+    server_type = chr(r.byte())
+    environment = chr(r.byte())
+    password = r.byte() == 1
+    vac = r.byte() == 1
+    version = r.cstring()
+    info = ServerInfo(
+        name=name, map=map_, folder=folder, game=game, app_id=app_id,
+        players=players, max_players=max_players, bots=bots,
+        server_type=server_type, environment=environment,
+        password=password, vac=vac, version=version,
+    )
+    if r.remaining():
+        edf = r.byte()
+        if edf & 0x80:
+            info.game_port = r.unpack("<H")
+        if edf & 0x10:
+            info.steam_id = r.unpack("<Q")
+        if edf & 0x40:
+            r.unpack("<H")
+            r.cstring()
+        if edf & 0x20:
+            info.keywords = r.cstring()
+        if edf & 0x01:
+            info.game_id = r.unpack("<Q")
+    return info
+
+
+def parse_rules(payload: bytes) -> list[tuple[bytes, bytes]]:
+    """Parse an A2S_RULES response payload into raw (key, value) byte pairs."""
+    r = _Reader(payload)
+    if r.byte() != RULES_RESPONSE:
+        raise A2SError("not a rules response")
+    count = r.unpack("<H")
+    rules = []
+    for _ in range(count):
+        if not r.remaining():
+            break  # some servers report a larger count than they send
+        key = r.cstring_bytes()
+        value = r.cstring_bytes()
+        rules.append((key, value))
+    return rules
+
+
+class _Protocol(asyncio.DatagramProtocol):
+    def __init__(self) -> None:
+        self.queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self.error: Exception | None = None
+
+    def datagram_received(self, data: bytes, addr) -> None:
+        self.queue.put_nowait(data)
+
+    def error_received(self, exc: Exception) -> None:
+        self.error = exc
+
+
+async def _recv_payload(proto: _Protocol, timeout: float) -> bytes:
+    """Receive one full response, joining split packets. Returns bytes after the header."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    parts: dict[int, bytes] = {}
+    total = None
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise asyncio.TimeoutError
+        packet = await asyncio.wait_for(proto.queue.get(), remaining)
+        if packet.startswith(SINGLE):
+            return packet[4:]
+        if packet.startswith(SPLIT):
+            if len(packet) < 12:
+                raise A2SError("short split packet")
+            packet_id, total, number = struct.unpack_from("<iBB", packet, 4)
+            if packet_id & 0x80000000:
+                raise A2SError("compressed split packets not supported")
+            parts[number] = packet[12:]  # skip header(4) id(4) total(1) number(1) size(2)
+            if len(parts) == total:
+                joined = b"".join(parts[i] for i in range(total))
+                if not joined.startswith(SINGLE):
+                    raise A2SError("bad joined packet")
+                return joined[4:]
+            continue
+        raise A2SError("unknown packet header")
+
+
+async def _query(host: str, port: int, build_request, timeout: float) -> bytes:
+    loop = asyncio.get_running_loop()
+    transport, proto = await loop.create_datagram_endpoint(
+        _Protocol, remote_addr=(host, port)
+    )
+    try:
+        challenge = None
+        for _ in range(3):  # initial request + up to two challenge rounds
+            transport.sendto(build_request(challenge))
+            payload = await _recv_payload(proto, timeout)
+            if payload[:1] == bytes([CHALLENGE_RESPONSE]) and len(payload) >= 5:
+                challenge = payload[1:5]
+                continue
+            return payload
+        raise A2SError("challenge loop")
+    finally:
+        transport.close()
+
+
+async def query_info(host: str, port: int, timeout: float = 2.5) -> ServerInfo:
+    def build(challenge):
+        return A2S_INFO_REQUEST + (challenge or b"")
+
+    return parse_info(await _query(host, port, build, timeout))
+
+
+async def query_rules(host: str, port: int, timeout: float = 2.5) -> list[tuple[bytes, bytes]]:
+    def build(challenge):
+        return A2S_RULES_HEADER + (challenge or NO_CHALLENGE)
+
+    return parse_rules(await _query(host, port, build, timeout))

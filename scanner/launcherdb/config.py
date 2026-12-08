@@ -1,0 +1,41 @@
+"""Settings, all read from environment variables."""
+import os
+
+
+def _int(name: str, default: int) -> int:
+    return int(os.environ.get(name, default))
+
+
+def _float(name: str, default: float) -> float:
+    return float(os.environ.get(name, default))
+
+
+STEAM_API_KEY = os.environ.get("STEAM_API_KEY", "")
+DATABASE_URL = os.environ.get(
+    "DATABASE_URL", "postgresql://launcherdb:launcherdb@postgres:5432/launcherdb"
+)
+
+DAYZ_APP_ID = 221100
+
+# Query pacing: new servers started per second, and how many may be in flight.
+QUERY_RATE = _float("QUERY_RATE", 25)
+QUERY_CONCURRENCY = _int("QUERY_CONCURRENCY", 300)
+QUERY_TIMEOUT = _float("QUERY_TIMEOUT", 2.5)
+QUERY_RETRIES = _int("QUERY_RETRIES", 1)
+
+# Steam server list page size (one request returns at most this many servers).
+STEAM_LIST_LIMIT = _int("STEAM_LIST_LIMIT", 20000)
+
+# Use the DZSA launcher API when a server's A2S_RULES mod list can't be decoded.
+DZSA_ENABLED = os.environ.get("DZSA_ENABLED", "1") == "1"
+DZSA_RATE = _float("DZSA_RATE", 5)  # requests per second
+
+# Re-fetch Workshop details for a mod at most this often.
+WORKSHOP_REFRESH_HOURS = _int("WORKSHOP_REFRESH_HOURS", 20)
+
+# Schedules (cron syntax, UTC).
+FULL_SCAN_CRON = os.environ.get("FULL_SCAN_CRON", "7 4 * * *")
+LIGHT_CHECK_CRON = os.environ.get("LIGHT_CHECK_CRON", "37 */2 * * *")
+RUN_FULL_SCAN_ON_START = os.environ.get("RUN_FULL_SCAN_ON_START", "1") == "1"
+
+LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")

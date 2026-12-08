@@ -1,0 +1,74 @@
+# LauncherDB: DayZ server and mod database (phase 1: scanner + database + backups).
+#
+# Secrets come from the environment (Hostinger Docker Manager "environment", or a .env
+# file next to this file). Never commit them. See .env.example.
+
+name: launcherdb
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: launcherdb
+      POSTGRES_DB: launcherdb
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # No "ports:" on purpose: the database is only reachable inside this Docker network.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U launcherdb -d launcherdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  scanner:
+    build:
+      context: https://github.com/MarkMonk/LauncherDB.git#main:scanner
+    image: launcherdb-scanner:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://launcherdb:${POSTGRES_PASSWORD}@postgres:5432/launcherdb
+      STEAM_API_KEY: ${STEAM_API_KEY:?set STEAM_API_KEY}
+      QUERY_RATE: ${QUERY_RATE:-25}
+      FULL_SCAN_CRON: ${FULL_SCAN_CRON:-7 4 * * *}
+      LIGHT_CHECK_CRON: ${LIGHT_CHECK_CRON:-37 */2 * * *}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - /var/backups/dayz:/backups
+    # Nightly compressed dump at about 03:30 UTC; dumps older than KEEP_DAYS are removed.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "backup service started; dumps run daily at 03:30 UTC"
+        while true; do
+          if [ "$$(date -u +%H%M)" = "0330" ]; then
+            f=/backups/launcherdb-$$(date -u +%Y-%m-%d).sql.gz
+            if pg_dump -h postgres -U launcherdb launcherdb | gzip > "$$f.tmp"; then
+              mv "$$f.tmp" "$$f" && echo "backup ok: $$f"
+            else
+              rm -f "$$f.tmp"; echo "backup FAILED"
+            fi
+            find /backups -name 'launcherdb-*.sql.gz' -mtime +$$KEEP_DAYS -delete
+            sleep 61
+          fi
+          sleep 30
+        done
+
+volumes:
+  pgdata:
