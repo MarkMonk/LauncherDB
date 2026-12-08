@@ -95,9 +95,12 @@ async def _dzsa_pass(client: httpx.AsyncClient, results: list[Result]) -> int:
     return used
 
 
-def _analyse(conn) -> None:
-    """Phase 2 after a scan. A failure here must never undo or fail the scan itself."""
+def analyse(conn) -> None:
+    """Phase 2 after a scan (and at start-up). A failure here must never fail the scan itself."""
     try:
+        n = db.mark_farm_listings(conn)
+        if n:
+            log.info("Marked %d stored servers as farm listings", n)
         if config.EXCLUDE_NAME_SCRIPTS:
             n = db.mark_excluded(conn, config.EXCLUDE_NAME_SCRIPTS)
             if n:
@@ -218,7 +221,7 @@ async def full_scan() -> None:
                       farm_ips=len(farm_map), farm_listings=sum(f.count for f in farm_map.values()),
                       excluded_listings=n_excluded)
         log.info("Full scan %d done", run_id)
-        _analyse(conn)
+        analyse(conn)
     except Exception as e:
         log.exception("Full scan %d failed", run_id)
         conn.rollback()
@@ -248,7 +251,7 @@ async def light_check() -> None:
                       farm_ips=len(farm_map), farm_listings=farm_listings,
                       excluded_listings=n_excluded)
         log.info("Light check %d done: %d listed, %d answered", run_id, len(listed), answered)
-        _analyse(conn)
+        analyse(conn)
     except Exception as e:
         log.exception("Light check %d failed", run_id)
         conn.rollback()

@@ -224,3 +224,33 @@ async def test_chinese_names_left_out_and_counted(conn, monkeypatch):
         assert cur.fetchone() == (1, 2)
         cur.execute("SELECT count(*) FROM servers WHERE trust_score IS NOT NULL")
         assert cur.fetchone()[0] == 2
+
+
+def test_old_farm_rows_are_excluded_and_status_handles_numbers(conn):
+    from launcherdb import analysis, db, farms, scan, status, steam
+    from launcherdb.scan import Result, _save_farms, _write_results
+
+    t0 = dt.datetime.now(dt.timezone.utc).replace(microsecond=0) - dt.timedelta(hours=3)
+    # before farm handling: farm listings were stored as servers
+    old = [steam.ListedServer("6.6.6.6", 27000 + i, 2302, None, "spam spam spam", "enoch", "1.28.1", 0, 60, "")
+           for i in range(60)]
+    _write_results(conn, [Result(s) for s in old], t0, with_mods=False)
+    analysis.run(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM server_links")
+        assert cur.fetchone()[0] == 59
+
+    # now the farm is detected; one listing on it has players and is kept
+    now = t0 + dt.timedelta(hours=2)
+    real_one = steam.ListedServer("6.6.6.6", 27005, 2302, None, "Real now", "enoch", "1.28.1", 8, 60, "")
+    real, farm_map = farms.split(old[:5] + [real_one] + old[6:])
+    _write_results(conn, [Result(s) for s in real], now, with_mods=False)
+    _save_farms(conn, farm_map, [], now)
+    scan.analyse(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FILTER (WHERE excluded = 'farm_listing'), count(*) FILTER (WHERE excluded IS NULL) FROM servers")
+        assert cur.fetchone() == (59, 1)
+        cur.execute("SELECT count(*) FROM server_links")
+        assert cur.fetchone()[0] == 0
+    s = status.collect()            # must not fail on numeric values
+    assert s["farms"]["farm_ips"] == 1

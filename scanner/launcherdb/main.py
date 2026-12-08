@@ -67,9 +67,10 @@ def serve() -> None:
     # Only the scheduler process may close runs: nothing else is scanning when it starts.
     conn = db.connect()
     n = db.close_interrupted_runs(conn)
-    conn.close()
     if n:
         log.info("Marked %d unfinished scan run(s) as interrupted", n)
+    scan.analyse(conn)   # apply exclusion and threshold changes now, not at the next check
+    conn.close()
     sched = BlockingScheduler(timezone="UTC")
     sched.add_job(_run, CronTrigger.from_crontab(config.FULL_SCAN_CRON, timezone="UTC"),
                   args=["full"], id="full", max_instances=1, coalesce=True)

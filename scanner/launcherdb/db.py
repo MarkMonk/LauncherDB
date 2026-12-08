@@ -59,6 +59,7 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
             version       = COALESCE(NULLIF(EXCLUDED.version, ''), servers.version),
             last_seen     = EXCLUDED.last_seen,
             last_answered = COALESCE(EXCLUDED.last_answered, servers.last_answered),
+            excluded      = CASE WHEN servers.excluded = 'farm_listing' THEN NULL ELSE servers.excluded END,
             map_name      = COALESCE(EXCLUDED.map_name, servers.map_name),
             is_official   = COALESCE(EXCLUDED.is_official, servers.is_official),
             tags          = COALESCE(EXCLUDED.tags, servers.tags)
@@ -300,6 +301,24 @@ def close_interrupted_runs(conn) -> int:
     with conn.cursor() as cur:
         cur.execute("UPDATE scan_runs SET finished_at = now(), error = 'interrupted (scanner restarted)' "
                     "WHERE finished_at IS NULL")
+        n = cur.rowcount
+    conn.commit()
+    return n
+
+
+def mark_farm_listings(conn) -> int:
+    """Stored servers on a current farm IP that this check did not list as real (they were
+    farm listings stored before farm handling, or have gone empty) are marked excluded."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE servers s SET excluded = 'farm_listing'
+            FROM farms f
+            WHERE s.ip = f.ip AND s.excluded IS NULL
+              AND f.last_seen > now() - interval '26 hours'
+              AND s.last_seen < f.last_seen
+            """
+        )
         n = cur.rowcount
     conn.commit()
     return n

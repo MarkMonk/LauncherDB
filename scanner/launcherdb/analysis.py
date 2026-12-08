@@ -380,9 +380,11 @@ def run(conn, now: dt.datetime | None = None) -> dict:
                WHERE server_id = %s AND date = %s::date""",
             [(r[0], r[5], now) for r in rows],
         )
-        ids = [f.id for f in facts]
-        cur.execute("DELETE FROM server_links WHERE server_id = ANY(%s) AND NOT (server_id = ANY(%s))",
-                    (ids, list(links)))
+        # server_links holds current links only: drop every link not found in this run
+        # (including servers that were excluded or stopped being listed).
+        cur.execute("DELETE FROM server_links WHERE NOT (server_id = ANY(%s))", (list(links),))
+        cur.execute("UPDATE servers SET main_server_id = NULL "
+                    "WHERE main_server_id IS NOT NULL AND NOT (id = ANY(%s))", (list(links),))
         cur.executemany(
             """INSERT INTO server_links (server_id, main_server_id, method, confidence, detail,
                                          first_detected, last_detected)

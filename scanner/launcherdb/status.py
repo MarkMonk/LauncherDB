@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from decimal import Decimal
 import logging
 
 from . import db
@@ -24,7 +25,9 @@ def _rows(cur, sql, params=()):
 def _jsonable(v):
     if isinstance(v, (dt.datetime, dt.date)):
         return v.isoformat()
-    return v
+    if isinstance(v, Decimal):   # numeric results such as round(avg(...)) or sum(bigint)
+        return int(v) if v == v.to_integral_value() else float(v)
+    return str(v)                # never hand an unknown object back to json (it reports a loop)
 
 
 def collect() -> dict:
