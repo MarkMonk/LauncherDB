@@ -112,3 +112,28 @@ async def test_query_info_against_local_udp_server():
         assert rules == [(b"key", b"v" * 2000)]
     finally:
         transport.close()
+
+
+@pytest.mark.asyncio
+async def test_server_list_splits_until_under_cap(monkeypatch):
+    from launcherdb import steam
+
+    def make(n, tag):
+        return [{"addr": f"10.{tag}.{i // 250}.{i % 250}:27016"} for i in range(n)]
+
+    async def fake_get_list(client, f):
+        if f == "\\appid\\221100":
+            return make(9999, 0)
+        if f.endswith("\\map\\chernarusplus"):
+            return make(9999, 1)  # still capped: must split on noplayers
+        if f.endswith("\\map\\chernarusplus\\noplayers\\1"):
+            return make(4000, 2)
+        if f.endswith("\\map\\chernarusplus\\nor\\1\\noplayers\\1"):
+            return make(7000, 3)
+        if "\\nor\\" in f and "\\map\\enoch" in f:
+            return make(500, 4)
+        return []
+
+    monkeypatch.setattr(steam, "_get_list", fake_get_list)
+    servers = await steam.get_server_list(None)
+    assert len(servers) == 4000 + 7000 + 500

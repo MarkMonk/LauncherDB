@@ -24,7 +24,7 @@ QUERY_TIMEOUT = _float("QUERY_TIMEOUT", 2.5)
 QUERY_RETRIES = _int("QUERY_RETRIES", 1)
 
 # Steam server list page size (one request returns at most this many servers).
-STEAM_LIST_LIMIT = _int("STEAM_LIST_LIMIT", 20000)
+STEAM_LIST_LIMIT = _int("STEAM_LIST_LIMIT", 10000)
 
 # Use the DZSA launcher API when a server's A2S_RULES mod list can't be decoded.
 DZSA_ENABLED = os.environ.get("DZSA_ENABLED", "1") == "1"

@@ -67,20 +67,40 @@ async def _get_list(client: httpx.AsyncClient, filter_: str) -> list[dict]:
     return r.json().get("response", {}).get("servers", []) or []
 
 
+# Yes/no filters used to split a request further when it is still capped.
+SPLIT_FLAGS = ["noplayers", "password", "secure", "dedicated"]
+
+
+def _capped(n: int) -> bool:
+    # Steam stops at ~10,000 per request whatever `limit` says (it returned 9,999).
+    return n >= min(config.STEAM_LIST_LIMIT, 10000) - 1
+
+
+async def _get_all(client: httpx.AsyncClient, filter_: str, flags: list[str]) -> list[dict]:
+    servers = await _get_list(client, filter_)
+    if not _capped(len(servers)):
+        return servers
+    if not flags:
+        log.warning("Filter %r still capped at %d; some servers may be missing", filter_, len(servers))
+        return servers
+    flag, rest = flags[0], flags[1:]
+    log.info("Filter %r capped; splitting on %s", filter_, flag)
+    return (await _get_all(client, f"{filter_}\\{flag}\\1", rest)
+            + await _get_all(client, f"{filter_}\\nor\\1\\{flag}\\1", rest))
+
+
 async def get_server_list(client: httpx.AsyncClient) -> list[ListedServer]:
-    """Every DayZ server Steam knows about, split by map if one request is capped."""
+    """Every DayZ server Steam knows about. Requests are split by map, then by yes/no
+    filters, until none hits Steam's per-request cap."""
     base = f"\\appid\\{config.DAYZ_APP_ID}"
     servers = await _get_list(client, base)
-    if len(servers) >= config.STEAM_LIST_LIMIT:
-        log.info("Server list hit the %d cap; splitting by map", config.STEAM_LIST_LIMIT)
+    if _capped(len(servers)):
+        log.info("Server list capped at %d; splitting by map", len(servers))
         servers = []
         for m in SPLIT_MAPS:
-            servers += await _get_list(client, f"{base}\\map\\{m}")
+            servers += await _get_all(client, f"{base}\\map\\{m}", SPLIT_FLAGS)
         nor = f"\\nor\\{len(SPLIT_MAPS)}" + "".join(f"\\map\\{m}" for m in SPLIT_MAPS)
-        rest = await _get_list(client, base + nor)
-        if len(rest) >= config.STEAM_LIST_LIMIT:
-            log.warning("Remaining-maps request also hit the cap; some servers may be missing")
-        servers += rest
+        servers += await _get_all(client, base + nor, SPLIT_FLAGS)
 
     seen = set()
     out = []
