@@ -78,6 +78,7 @@ def _capped(n: int) -> bool:
 
 async def _get_all(client: httpx.AsyncClient, filter_: str, flags: list[str]) -> list[dict]:
     servers = await _get_list(client, filter_)
+    log.info("  filter %s -> %d servers", filter_, len(servers))
     if not _capped(len(servers)):
         return servers
     if not flags:
@@ -94,6 +95,7 @@ async def get_server_list(client: httpx.AsyncClient) -> list[ListedServer]:
     filters, until none hits Steam's per-request cap."""
     base = f"\\appid\\{config.DAYZ_APP_ID}"
     servers = await _get_list(client, base)
+    log.info("  filter %s -> %d servers", base, len(servers))
     if _capped(len(servers)):
         log.info("Server list capped at %d; splitting by map", len(servers))
         servers = []
@@ -102,6 +104,7 @@ async def get_server_list(client: httpx.AsyncClient) -> list[ListedServer]:
         nor = f"\\nor\\{len(SPLIT_MAPS)}" + "".join(f"\\map\\{m}" for m in SPLIT_MAPS)
         servers += await _get_all(client, base + nor, SPLIT_FLAGS)
 
+    log.info("Server list requests returned %d entries before de-duplication", len(servers))
     seen = set()
     out = []
     for s in servers:
