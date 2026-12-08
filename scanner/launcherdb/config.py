@@ -40,6 +40,10 @@ FULL_SCAN_CRON = os.environ.get("FULL_SCAN_CRON", "7 4 * * *")
 LIGHT_CHECK_CRON = os.environ.get("LIGHT_CHECK_CRON", "37 */2 * * *")
 RUN_FULL_SCAN_ON_START = os.environ.get("RUN_FULL_SCAN_ON_START", "1") == "1"
 
+# Servers whose names use these scripts are left out (counted, not stored). Comma list of
+# han (Chinese characters), kana (Japanese), hangul (Korean); empty keeps everything.
+EXCLUDE_NAME_SCRIPTS = {x.strip() for x in os.environ.get("EXCLUDE_NAME_SCRIPTS", "han").split(",") if x.strip()}
+
 # Server farms: IPs with at least this many listings, nearly all empty.
 FARM_MIN_LISTINGS = _int("FARM_MIN_LISTINGS", 50)
 FARM_EMPTY_SHARE = _float("FARM_EMPTY_SHARE", 0.95)

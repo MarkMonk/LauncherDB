@@ -125,7 +125,7 @@ def test_farms_round_trip_and_trust_reason(conn):
     from launcherdb import a2s, analysis, db, farms, steam
     from launcherdb.scan import Result, _save_farms, _write_results
 
-    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    now = dt.datetime.now(dt.timezone.utc).replace(hour=1, minute=0, second=0, microsecond=0)
     rows = [steam.ListedServer("6.6.6.6", 27000 + i, 2302, None, "农场 farm", "enoch", "1.28.1", 0, 60, "")
             for i in range(60)]
     rows.append(steam.ListedServer("6.6.6.6", 28000, 2302, "55", "Real on farm IP", "enoch", "1.28.1", 9, 60, ""))
@@ -185,3 +185,42 @@ async def test_light_check_end_to_end_with_farm(conn, monkeypatch):
         assert cur.fetchone() == (1, 100)
         cur.execute("SELECT current_name, map_name, trust_score FROM servers")
         assert cur.fetchone() == ("Real", "Chernarus", 100)
+
+
+@pytest.mark.asyncio
+async def test_chinese_names_left_out_and_counted(conn, monkeypatch):
+    from launcherdb import a2s, config, db, scan, steam
+    monkeypatch.setattr(config, "QUERY_RATE", 0)
+    listed = [steam.ListedServer("1.1.1.1", 27016, 2302, "1", "EU Survival", "enoch", "1.28.1", 5, 60, ""),
+              steam.ListedServer("2.2.2.2", 27016, 2302, "2", "中国 生存服务器", "enoch", "1.28.1", 9, 60, ""),
+              steam.ListedServer("3.3.3.3", 27016, 2302, "3", "日本サーバー 東京", "enoch", "1.28.1", 3, 60, "")]
+    queried = []
+
+    async def fake_list(client):
+        return listed
+
+    async def fake_info(host, port, timeout=2.5):
+        queried.append(host)
+        name = next(s.name for s in listed if s.ip == host)
+        return a2s.ServerInfo(name, "enoch", "dayz", "DayZ", 0, 1, 60, 0, "d", "l", False, True, "1.28.1")
+
+    monkeypatch.setattr(steam, "get_server_list", fake_list)
+    monkeypatch.setattr(a2s, "query_info", fake_info)
+    # a Chinese-named server already stored before the setting existed
+    with conn.cursor() as cur:
+        db.upsert_server(cur, "dayz", "4.4.4.4", 27016, 2302, None, "老服务器", "enoch", "1.28.1",
+                         dt.datetime.now(dt.timezone.utc), True)
+        cur.execute("INSERT INTO scan_runs (kind) VALUES ('light')")   # left unfinished by a restart
+    conn.commit()
+    assert db.close_interrupted_runs(conn) == 1
+
+    await scan.light_check()
+
+    assert sorted(queried) == ["1.1.1.1", "3.3.3.3"]          # Japanese kept, Chinese never queried
+    with conn.cursor() as cur:
+        cur.execute("SELECT host(ip), excluded FROM servers ORDER BY ip")
+        assert cur.fetchall() == [("1.1.1.1", None), ("3.3.3.3", None), ("4.4.4.4", "han_name")]
+        cur.execute("SELECT excluded_listings, servers_listed FROM scan_runs WHERE error IS NULL")
+        assert cur.fetchone() == (1, 2)
+        cur.execute("SELECT count(*) FROM servers WHERE trust_score IS NOT NULL")
+        assert cur.fetchone()[0] == 2

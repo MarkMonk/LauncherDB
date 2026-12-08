@@ -271,3 +271,35 @@ def record_farms(conn, farms: dict, answered: dict[str, int], queried: dict[str,
             [(ip, now.date(), f.count) for ip, f in farms.items()],
         )
     conn.commit()
+
+
+_SCRIPT_RE = {  # PostgreSQL regexes matching farms.script_of()
+    "kana": r"[\u3040-\u30ff]",
+    "hangul": r"[\uac00-\ud7af\u1100-\u11ff]",
+    "han": r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]",
+}
+
+
+def mark_excluded(conn, scripts: set[str]) -> int:
+    """Flag stored servers whose current name uses an excluded script (they stay in the table)."""
+    n = 0
+    with conn.cursor() as cur:
+        for script in scripts & set(_SCRIPT_RE):
+            cond = f"current_name ~ '{_SCRIPT_RE[script]}'"
+            if script == "han":  # Japanese / Korean names that also use Han characters are not Chinese
+                cond += f" AND current_name !~ '{_SCRIPT_RE['kana']}' AND current_name !~ '{_SCRIPT_RE['hangul']}'"
+            cur.execute(f"UPDATE servers SET excluded = %s WHERE excluded IS NULL AND {cond}",
+                        (f"{script}_name",))
+            n += cur.rowcount
+    conn.commit()
+    return n
+
+
+def close_interrupted_runs(conn) -> int:
+    """Runs left unfinished by a restart are marked as interrupted."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE scan_runs SET finished_at = now(), error = 'interrupted (scanner restarted)' "
+                    "WHERE finished_at IS NULL")
+        n = cur.rowcount
+    conn.commit()
+    return n

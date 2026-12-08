@@ -64,6 +64,12 @@ def serve() -> None:
     if not config.STEAM_API_KEY:
         raise SystemExit("STEAM_API_KEY is not set")
     _wait_for_db()
+    # Only the scheduler process may close runs: nothing else is scanning when it starts.
+    conn = db.connect()
+    n = db.close_interrupted_runs(conn)
+    conn.close()
+    if n:
+        log.info("Marked %d unfinished scan run(s) as interrupted", n)
     sched = BlockingScheduler(timezone="UTC")
     sched.add_job(_run, CronTrigger.from_crontab(config.FULL_SCAN_CRON, timezone="UTC"),
                   args=["full"], id="full", max_instances=1, coalesce=True)

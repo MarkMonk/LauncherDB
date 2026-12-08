@@ -189,3 +189,8 @@ ALTER TABLE daily_stats ADD COLUMN IF NOT EXISTS farm_listings   INTEGER;
 ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS steam_listings  INTEGER;  -- everything Steam listed
 ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS farm_ips        INTEGER;
 ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS farm_listings   INTEGER;
+
+-- Servers left out on purpose (e.g. 'chinese_name'). Kept, but hidden from analysis and stats.
+ALTER TABLE servers     ADD COLUMN IF NOT EXISTS excluded          TEXT;
+ALTER TABLE daily_stats ADD COLUMN IF NOT EXISTS excluded_listings INTEGER;
+ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS excluded_listings INTEGER;

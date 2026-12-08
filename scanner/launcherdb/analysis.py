@@ -282,7 +282,8 @@ def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
 
 _FACTS_SQL = """
 WITH active AS (
-    SELECT * FROM servers WHERE game = 'dayz' AND last_seen > %(now)s - interval '26 hours'
+    SELECT * FROM servers WHERE game = 'dayz' AND excluded IS NULL
+      AND last_seen > %(now)s - interval '26 hours'
 ),
 latest AS (
     SELECT DISTINCT ON (server_id) server_id, steam_players, a2s_players, max_players

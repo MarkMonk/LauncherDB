@@ -98,6 +98,10 @@ async def _dzsa_pass(client: httpx.AsyncClient, results: list[Result]) -> int:
 def _analyse(conn) -> None:
     """Phase 2 after a scan. A failure here must never undo or fail the scan itself."""
     try:
+        if config.EXCLUDE_NAME_SCRIPTS:
+            n = db.mark_excluded(conn, config.EXCLUDE_NAME_SCRIPTS)
+            if n:
+                log.info("Marked %d stored servers as excluded by name script", n)
         analysis.run(conn)
     except Exception:  # noqa: BLE001
         conn.rollback()
@@ -108,9 +112,12 @@ async def _list_servers(client: httpx.AsyncClient):
     """Steam list split into real listings and farms, plus Result objects for both."""
     listed_all = await steam.get_server_list(client)
     real, farm_map = farms.split(listed_all)
+    excluded = [s for s in real if farms.script_of(s.name) in config.EXCLUDE_NAME_SCRIPTS]
+    if excluded:
+        real = [s for s in real if farms.script_of(s.name) not in config.EXCLUDE_NAME_SCRIPTS]
     samples = [Result(s, farm=True) for f in farm_map.values() for s in f.sample(config.FARM_SAMPLE)]
     farm_listings = sum(f.count for f in farm_map.values())
-    real_scripts = Counter(farms.script_of(s.name) for s in real)
+    real_scripts = Counter(farms.script_of(s.name) for s in real + excluded)
     farm_scripts = sum((f.scripts for f in farm_map.values()), Counter())
     log.info("Steam lists %d entries: %d real servers, %d farm listings on %d farm IPs",
              len(listed_all), len(real), farm_listings, len(farm_map))
@@ -118,7 +125,10 @@ async def _list_servers(client: httpx.AsyncClient):
              "(Japanese kana: %d / %d, Korean: %d / %d)",
              real_scripts["han"], farm_scripts["han"], real_scripts["kana"], farm_scripts["kana"],
              real_scripts["hangul"], farm_scripts["hangul"])
-    return listed_all, real, farm_map, [Result(s) for s in real], samples
+    if config.EXCLUDE_NAME_SCRIPTS:
+        log.info("Left out %d servers named in excluded scripts (%s)",
+                 len(excluded), ", ".join(sorted(config.EXCLUDE_NAME_SCRIPTS)))
+    return listed_all, real, farm_map, [Result(s) for s in real], samples, len(excluded)
 
 
 def _save_farms(conn, farm_map, samples: list[Result], now: dt.datetime) -> None:
@@ -168,7 +178,7 @@ async def full_scan() -> None:
     log.info("Full scan %d starting", run_id)
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
-            listed_all, listed, farm_map, results, samples = await _list_servers(client)
+            listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
             await _paced(results + samples, lambda r: _query_server(r, want_rules=True),
                          config.QUERY_RATE, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
@@ -196,6 +206,7 @@ async def full_scan() -> None:
                 steam_total_players=total_players,
                 farm_ips=len(farm_map),
                 farm_listings=sum(f.count for f in farm_map.values()),
+                excluded_listings=n_excluded,
             )
             removed = db.roll_up_old_checks(conn)
             if removed:
@@ -204,7 +215,8 @@ async def full_scan() -> None:
         db.finish_run(conn, run_id, servers_listed=len(listed), servers_queried=len(results),
                       servers_answered=answered, rules_decoded=decoded, dzsa_used=dzsa_used,
                       mods_fetched=len(items), steam_listings=len(listed_all),
-                      farm_ips=len(farm_map), farm_listings=sum(f.count for f in farm_map.values()))
+                      farm_ips=len(farm_map), farm_listings=sum(f.count for f in farm_map.values()),
+                      excluded_listings=n_excluded)
         log.info("Full scan %d done", run_id)
         _analyse(conn)
     except Exception as e:
@@ -222,17 +234,19 @@ async def light_check() -> None:
     log.info("Light check %d starting", run_id)
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
-            listed_all, listed, farm_map, results, samples = await _list_servers(client)
+            listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
             await _paced(results + samples, lambda r: _query_server(r, want_rules=False),
                          config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             _write_results(conn, results, now, with_mods=False)
             _save_farms(conn, farm_map, samples, now)
             farm_listings = sum(f.count for f in farm_map.values())
-            db.save_daily_stats(conn, now.date(), farm_ips=len(farm_map), farm_listings=farm_listings)
+            db.save_daily_stats(conn, now.date(), farm_ips=len(farm_map), farm_listings=farm_listings,
+                                excluded_listings=n_excluded)
         db.finish_run(conn, run_id, servers_listed=len(listed), servers_queried=len(results),
                       servers_answered=answered, steam_listings=len(listed_all),
-                      farm_ips=len(farm_map), farm_listings=farm_listings)
+                      farm_ips=len(farm_map), farm_listings=farm_listings,
+                      excluded_listings=n_excluded)
         log.info("Light check %d done: %d listed, %d answered", run_id, len(listed), answered)
         _analyse(conn)
     except Exception as e:

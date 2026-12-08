@@ -49,6 +49,15 @@ at least `FARM_EMPTY_SHARE` (95%) are empty, counts as a farm:
   `on_farm_ip` (40 points).
 - `daily_stats` and `scan_runs` record farm IPs and farm listings, next to the real server count.
 
+### Excluded servers
+
+Servers named in Chinese characters are left out: they are not queried or stored, and each check
+only counts them (`excluded_listings` in `scan_runs` and `daily_stats`). Servers stored before
+this rule are kept but marked `servers.excluded = 'han_name'`, and are hidden from analysis and
+stats. Japanese (kana) and Korean names are kept. A Japanese name written only in kanji can't
+be told apart from Chinese, so it is left out too. The setting is `EXCLUDE_NAME_SCRIPTS` (default
+`han`; add `kana` or `hangul`, or set it empty to keep everything).
+
 ### Duplicates and trust score (phase 2)
 
 After every full scan and light check, `analysis.py` recomputes this for every server listed in

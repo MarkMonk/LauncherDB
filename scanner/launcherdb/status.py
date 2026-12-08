@@ -36,8 +36,9 @@ def collect() -> dict:
                        count(*) FILTER (WHERE last_seen > now() - interval '24 hours')     AS listed_24h,
                        count(*) FILTER (WHERE last_answered > now() - interval '24 hours') AS answered_24h,
                        (SELECT count(*) FROM mods)                                 AS mods_known,
-                       (SELECT count(*) FROM mods WHERE status = 'removed')        AS mods_removed
-                FROM servers
+                       (SELECT count(*) FROM mods WHERE status = 'removed')        AS mods_removed,
+                       (SELECT count(*) FROM servers WHERE excluded IS NOT NULL)   AS excluded
+                FROM servers WHERE excluded IS NULL
             """)[0]
 
             latest = _rows(cur, """
@@ -60,7 +61,8 @@ def collect() -> dict:
 
             days = _rows(cur, """
                 SELECT date, servers_listed, servers_answered, mod_lists_a2s, mod_lists_dzsa,
-                       steam_listed_players, a2s_players, steam_total_players
+                       steam_listed_players, a2s_players, steam_total_players,
+                       farm_ips, farm_listings, excluded_listings
                 FROM daily_stats ORDER BY date DESC LIMIT 14
             """)
 
@@ -70,18 +72,20 @@ def collect() -> dict:
                        count(*) AS servers, m.subscribers, m.file_size
                 FROM server_mods sm JOIN mods m ON m.workshop_id = sm.mod_id
                 WHERE sm.date = (SELECT date FROM d)
+                  AND sm.server_id NOT IN (SELECT id FROM servers WHERE excluded IS NOT NULL)
                 GROUP BY m.workshop_id ORDER BY servers DESC LIMIT 15
             """)
 
             maps = _rows(cur, """
                 SELECT coalesce(map_name, nullif(map, ''), 'unknown') AS map, count(*) AS servers
-                FROM servers WHERE last_seen > now() - interval '24 hours'
+                FROM servers WHERE last_seen > now() - interval '24 hours' AND excluded IS NULL
                 GROUP BY 1 ORDER BY 2 DESC LIMIT 12
             """)
 
             persp = _rows(cur, """
                 SELECT coalesce(perspective, 'unknown') AS perspective, count(*) AS servers
                 FROM server_snapshots WHERE date = (SELECT max(date) FROM server_snapshots)
+                  AND server_id NOT IN (SELECT id FROM servers WHERE excluded IS NOT NULL)
                 GROUP BY 1 ORDER BY 2 DESC
             """)
             kinds = _rows(cur, """
@@ -92,6 +96,7 @@ def collect() -> dict:
                        count(*) FILTER (WHERE queue_peak > 0)          AS had_queue,
                        count(*) FILTER (WHERE time_accel > 1)          AS faster_days
                 FROM server_snapshots WHERE date = (SELECT max(date) FROM server_snapshots)
+                  AND server_id NOT IN (SELECT id FROM servers WHERE excluded IS NOT NULL)
             """)[0]
             trust = _rows(cur, """
                 SELECT count(*) FILTER (WHERE trust_score >= 80)               AS score_80_plus,
@@ -101,12 +106,12 @@ def collect() -> dict:
                        count(*) FILTER (WHERE main_server_id IS NOT NULL)      AS duplicates,
                        count(*) FILTER (WHERE override IS NOT NULL)            AS overrides,
                        max(trust_updated_at)                                   AS updated_at
-                FROM servers WHERE last_seen > now() - interval '24 hours'
+                FROM servers WHERE last_seen > now() - interval '24 hours' AND excluded IS NULL
             """)[0]
             trust["reasons"] = _rows(cur, """
                 SELECT r->>'code' AS code, count(*) AS servers
                 FROM servers, jsonb_array_elements(coalesce(trust_reasons, '[]')) r
-                WHERE last_seen > now() - interval '24 hours'
+                WHERE last_seen > now() - interval '24 hours' AND excluded IS NULL
                 GROUP BY 1 ORDER BY 2 DESC
             """)
             trust["duplicate_methods"] = _rows(cur, """
