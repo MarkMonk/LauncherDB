@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from . import a2s, config, db, dayz_rules, dzsa, steam
+from . import a2s, config, db, dayz_rules, dayz_tags, dzsa, maps, steam
 
 log = logging.getLogger(__name__)
 GAME = "dayz"
@@ -24,10 +24,7 @@ class Result:
 
 
 def perspective(tags: str) -> str | None:
-    if not tags:
-        return None
-    parts = {t.strip().lower() for t in tags.split(",")}
-    return "1PP" if "no3rd" in parts else "3PP"
+    return dayz_tags.parse(tags).perspective
 
 
 async def _retry(coro_factory, retries: int):
@@ -99,11 +96,17 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
     with conn.cursor() as cur:
         for r in results:
             s, info = r.listed, r.info
+            raw_tags = info.keywords if info and info.keywords else s.gametype
+            tags = dayz_tags.parse(raw_tags) if raw_tags else None
+            name = info.name if info else s.name
+            map_raw = (info.map if info else s.map).lower()
+            map_name = maps.display_name(map_raw, name)
             sid = db.upsert_server(
                 cur, GAME, s.ip, s.query_port, s.game_port or (info.game_port if info else None),
                 s.steam_id or (str(info.steam_id) if info and info.steam_id else None),
-                (info.name if info else s.name), (info.map if info else s.map).lower(),
-                (info.version if info else s.version), now, answered=info is not None,
+                name, map_raw, (info.version if info else s.version), now, answered=info is not None,
+                map_name=map_name, is_official=tags.official if tags else None,
+                tags=tags.tags if tags else None,
             )
             db.record_check(
                 cur, sid, now,
@@ -114,8 +117,9 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 name=info.name if info else s.name,
                 map_=(info.map if info else s.map).lower(),
                 version=info.version if info else s.version,
-                perspective=perspective((info.keywords if info and info.keywords else s.gametype)),
+                perspective=tags.perspective if tags else None,
                 password=info.password if info else None,
+                tags=tags, map_name=map_name,
             )
             if with_mods and r.mods is not None:
                 db.record_mods(cur, sid, now.date(), r.mods, r.mods_source)

@@ -22,6 +22,14 @@ trust score come in later phases.
 5. Record Steam's own DayZ player count for the inflation sanity check.
 6. Write servers, name history, daily snapshots, per-check player counts, mods and per-day server mods.
 
+### Server tags and map names
+
+Every check also reads the tag string DayZ servers publish: first or third person, BattlEye,
+official (Bohemia's public hive) or community (`privHive`), modded, login queue size, day and
+night time acceleration, and in-game time. Raw map values are also turned into one display
+name per map (`enoch` → Livonia, `chernarusplusgloom` → Chernarus). If a server reports no
+map, the scanner guesses it from the server name.
+
 ### Light check
 
 Steam server list plus one `A2S_INFO` per server. Records Steam's and the server's own player

@@ -29,7 +29,8 @@ def test_scan_results_round_trip(conn):
     listed = steam.ListedServer("1.2.3.4", 27016, 2302, "9028", "Old name", "chernarusplus",
                                 "1.29", 10, 60, "battleye,no3rd")
     info = a2s.ServerInfo("New name", "chernarusplus", "dayz", "DayZ", 0, 12, 60, 0, "d", "l",
-                          False, True, "1.29", game_port=2302, keywords="battleye,no3rd")
+                          False, True, "1.29", game_port=2302,
+                          keywords="battleye,no3rd,privHive,mod,lqs3,etm6.000000")
     offline = steam.ListedServer("5.6.7.8", 27016, 2302, None, "Ghost", "enoch", "1.29", 60, 60, "")
 
     t1 = dt.datetime(2026, 12, 8, 4, 0, tzinfo=dt.timezone.utc)
@@ -37,6 +38,7 @@ def test_scan_results_round_trip(conn):
     _write_results(conn, [Result(listed, info, [(1559212036, "CF"), (2116151222, "Expansion")], "a2s"),
                           Result(offline)], t1, with_mods=True)
     info.players = 30
+    info.keywords = "battleye,no3rd,privHive,mod,lqs7,etm6.000000,12:30"
     _write_results(conn, [Result(listed, info), Result(offline)], t2, with_mods=False)
 
     db.save_workshop_items(conn, [steam.WorkshopItem(1559212036, "public", title="CF", requires=[1]),
@@ -66,4 +68,15 @@ def test_scan_results_round_trip(conn):
         assert cur.fetchall() == [(1,)]
         cur.execute("SELECT servers_listed, steam_total_players FROM daily_stats")
         assert cur.fetchone() == (2, 40000)
+        cur.execute("""SELECT s.map_name, official, battleye, modded, time_accel, queue_peak
+                       FROM server_snapshots s JOIN servers v ON v.id = s.server_id
+                       WHERE v.ip = '1.2.3.4'""")
+        assert cur.fetchone() == ("Chernarus", False, True, True, 6.0, 7)
+        cur.execute("SELECT map_name, is_official, tags FROM servers WHERE ip = '1.2.3.4'")
+        assert cur.fetchone() == ("Chernarus", False, ["battleye", "mod", "no3rd", "privhive"])
+        cur.execute("SELECT map_name, is_official FROM servers WHERE ip = '5.6.7.8'")
+        assert cur.fetchone() == ("Livonia", None)   # no tags published: unknown, not official
+        cur.execute("""SELECT queue, game_time FROM player_checks c JOIN servers v ON v.id = c.server_id
+                       WHERE v.ip = '1.2.3.4' ORDER BY checked_at""")
+        assert cur.fetchall() == [(3, None), (7, "12:30")]
     assert db.mods_needing_details(conn) == []

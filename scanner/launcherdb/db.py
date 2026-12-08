@@ -43,13 +43,14 @@ def finish_run(conn: psycopg.Connection, run_id: int, error: str | None = None, 
 
 
 def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id, name, map_, version,
-                  now: dt.datetime, answered: bool) -> int:
+                  now: dt.datetime, answered: bool, map_name=None, is_official=None, tags=None) -> int:
     cur.execute(
         """
         INSERT INTO servers (game, ip, query_port, game_port, steam_id, current_name, map, version,
-                             first_seen, last_seen, last_answered)
+                             first_seen, last_seen, last_answered, map_name, is_official, tags)
         VALUES (%(game)s, %(ip)s, %(qp)s, %(gp)s, %(sid)s, %(name)s, %(map)s, %(ver)s,
-                %(now)s, %(now)s, CASE WHEN %(ans)s THEN %(now)s::timestamptz END)
+                %(now)s, %(now)s, CASE WHEN %(ans)s THEN %(now)s::timestamptz END,
+                %(map_name)s, %(official)s, %(tags)s)
         ON CONFLICT (game, ip, query_port) DO UPDATE SET
             game_port     = COALESCE(EXCLUDED.game_port, servers.game_port),
             steam_id      = COALESCE(EXCLUDED.steam_id, servers.steam_id),
@@ -57,11 +58,15 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
             map           = COALESCE(NULLIF(EXCLUDED.map, ''), servers.map),
             version       = COALESCE(NULLIF(EXCLUDED.version, ''), servers.version),
             last_seen     = EXCLUDED.last_seen,
-            last_answered = COALESCE(EXCLUDED.last_answered, servers.last_answered)
+            last_answered = COALESCE(EXCLUDED.last_answered, servers.last_answered),
+            map_name      = COALESCE(EXCLUDED.map_name, servers.map_name),
+            is_official   = COALESCE(EXCLUDED.is_official, servers.is_official),
+            tags          = COALESCE(EXCLUDED.tags, servers.tags)
         RETURNING id
         """,
         {"game": game, "ip": ip, "qp": query_port, "gp": game_port, "sid": steam_id, "name": name,
-         "map": map_, "ver": version, "now": now, "ans": answered},
+         "map": map_, "ver": version, "now": now, "ans": answered,
+         "map_name": map_name, "official": is_official, "tags": tags or None},
     )
     server_id = cur.fetchone()[0]
     if name:
@@ -77,23 +82,31 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
 
 
 def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_players, max_players,
-                 online: bool, name, map_, version, perspective, password) -> None:
+                 online: bool, name, map_, version, perspective, password, tags=None,
+                 map_name=None) -> None:
+    """`tags` is a dayz_tags.DayZTags (or None when the server published none)."""
+    t = tags
     cur.execute(
         """
-        INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players, online)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players, online,
+                                   queue, game_time)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT DO NOTHING
         """,
-        (server_id, now, steam_players, a2s_players, max_players, online),
+        (server_id, now, steam_players, a2s_players, max_players, online,
+         t.queue if t else None, t.game_time if t else None),
     )
     # Count A2S players when the server answered, otherwise Steam's figure.
     players = a2s_players if a2s_players is not None else (steam_players or 0)
     cur.execute(
         """
         INSERT INTO server_snapshots (server_id, date, name, map, version, max_players, perspective,
-                                      password, players_peak, players_sum, checks, answered_checks)
+                                      password, players_peak, players_sum, checks, answered_checks,
+                                      map_name, official, battleye, modded, time_accel, night_accel,
+                                      queue_peak)
         VALUES (%(sid)s, %(date)s, %(name)s, %(map)s, %(ver)s, %(maxp)s, %(persp)s, %(pw)s,
-                %(p)s, %(p)s, 1, %(ans)s)
+                %(p)s, %(p)s, 1, %(ans)s, %(map_name)s, %(official)s, %(battleye)s, %(modded)s,
+                %(tacc)s, %(nacc)s, %(queue)s)
         ON CONFLICT (server_id, date) DO UPDATE SET
             name            = COALESCE(EXCLUDED.name, server_snapshots.name),
             map             = COALESCE(EXCLUDED.map, server_snapshots.map),
@@ -104,11 +117,21 @@ def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_playe
             players_peak    = GREATEST(server_snapshots.players_peak, EXCLUDED.players_peak),
             players_sum     = server_snapshots.players_sum + EXCLUDED.players_sum,
             checks          = server_snapshots.checks + 1,
-            answered_checks = server_snapshots.answered_checks + EXCLUDED.answered_checks
+            answered_checks = server_snapshots.answered_checks + EXCLUDED.answered_checks,
+            map_name        = COALESCE(EXCLUDED.map_name, server_snapshots.map_name),
+            official        = COALESCE(EXCLUDED.official, server_snapshots.official),
+            battleye        = COALESCE(EXCLUDED.battleye, server_snapshots.battleye),
+            modded          = COALESCE(EXCLUDED.modded, server_snapshots.modded),
+            time_accel      = COALESCE(EXCLUDED.time_accel, server_snapshots.time_accel),
+            night_accel     = COALESCE(EXCLUDED.night_accel, server_snapshots.night_accel),
+            queue_peak      = GREATEST(server_snapshots.queue_peak, EXCLUDED.queue_peak)
         """,
         {"sid": server_id, "date": now.date(), "name": name or None, "map": map_ or None,
          "ver": version or None, "maxp": max_players, "persp": perspective, "pw": password,
-         "p": players, "ans": 1 if online else 0},
+         "p": players, "ans": 1 if online else 0, "map_name": map_name,
+         "official": t.official if t else None, "battleye": t.battleye if t else None,
+         "modded": t.modded if t else None, "tacc": t.time_accel if t else None,
+         "nacc": t.night_accel if t else None, "queue": t.queue if t else None},
     )
 
 

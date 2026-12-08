@@ -74,9 +74,9 @@ def collect() -> dict:
             """)
 
             maps = _rows(cur, """
-                SELECT coalesce(nullif(map, ''), 'unknown') AS map, count(*) AS servers
+                SELECT coalesce(map_name, nullif(map, ''), 'unknown') AS map, count(*) AS servers
                 FROM servers WHERE last_seen > now() - interval '24 hours'
-                GROUP BY 1 ORDER BY 2 DESC LIMIT 10
+                GROUP BY 1 ORDER BY 2 DESC LIMIT 12
             """)
 
             persp = _rows(cur, """
@@ -84,13 +84,22 @@ def collect() -> dict:
                 FROM server_snapshots WHERE date = (SELECT max(date) FROM server_snapshots)
                 GROUP BY 1 ORDER BY 2 DESC
             """)
+            kinds = _rows(cur, """
+                SELECT count(*) FILTER (WHERE official)                AS official,
+                       count(*) FILTER (WHERE official IS FALSE)       AS community,
+                       count(*) FILTER (WHERE modded)                  AS modded,
+                       count(*) FILTER (WHERE battleye IS FALSE)       AS no_battleye,
+                       count(*) FILTER (WHERE queue_peak > 0)          AS had_queue,
+                       count(*) FILTER (WHERE time_accel > 1)          AS faster_days
+                FROM server_snapshots WHERE date = (SELECT max(date) FROM server_snapshots)
+            """)[0]
     finally:
         conn.close()
 
     data = {
         "generated_at": dt.datetime.now(dt.timezone.utc),
         "totals": totals, "latest_check": latest, "runs": runs, "days": days,
-        "top_mods": top_mods, "maps": maps, "perspective": persp,
+        "top_mods": top_mods, "maps": maps, "perspective": persp, "kinds": kinds,
     }
     return json.loads(json.dumps(data, default=_jsonable))
 

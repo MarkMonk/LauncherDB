@@ -121,3 +121,18 @@ CREATE TABLE IF NOT EXISTS scan_runs (
     mods_fetched    INTEGER,
     error           TEXT
 );
+
+-- Added 2026-12-08: DayZ server tags, official flag and map display names.
+ALTER TABLE servers          ADD COLUMN IF NOT EXISTS map_name     TEXT;     -- display name, e.g. 'Livonia' for enoch
+ALTER TABLE servers          ADD COLUMN IF NOT EXISTS is_official  BOOLEAN;  -- Bohemia public hive (no privHive tag)
+ALTER TABLE servers          ADD COLUMN IF NOT EXISTS tags         TEXT[];   -- latest flag tags (battleye, privhive, mod, ...)
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS map_name     TEXT;
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS official     BOOLEAN;
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS battleye     BOOLEAN;
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS modded       BOOLEAN;
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS time_accel   REAL;     -- day time acceleration (etm)
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS night_accel  REAL;     -- night time acceleration (entm)
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS queue_peak   INTEGER;  -- highest login queue seen that day (lqs)
+ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS queue        INTEGER;  -- login queue at this check
+ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS game_time    TEXT;     -- in-game time HH:MM at this check
+CREATE INDEX IF NOT EXISTS servers_map_name_idx ON servers (map_name);
