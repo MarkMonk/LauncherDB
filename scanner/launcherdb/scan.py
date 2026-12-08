@@ -4,11 +4,12 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 
 import httpx
 
-from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, maps, steam
+from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, maps, steam
 
 log = logging.getLogger(__name__)
 GAME = "dayz"
@@ -21,6 +22,7 @@ class Result:
     mods: list[tuple[int, str]] | None = None
     mods_source: str | None = None
     rules_error: str | None = None
+    farm: bool = False   # a sampled listing from a server farm: info only, not stored as a server
 
 
 def perspective(tags: str) -> str | None:
@@ -57,6 +59,7 @@ async def _paced(items, worker, rate: float, concurrency: int):
 
 
 async def _query_server(res: Result, want_rules: bool) -> None:
+    want_rules = want_rules and not res.farm
     s = res.listed
     t = config.QUERY_TIMEOUT
     try:
@@ -101,6 +104,29 @@ def _analyse(conn) -> None:
         log.exception("Trust analysis failed")
 
 
+async def _list_servers(client: httpx.AsyncClient):
+    """Steam list split into real listings and farms, plus Result objects for both."""
+    listed_all = await steam.get_server_list(client)
+    real, farm_map = farms.split(listed_all)
+    samples = [Result(s, farm=True) for f in farm_map.values() for s in f.sample(config.FARM_SAMPLE)]
+    farm_listings = sum(f.count for f in farm_map.values())
+    real_scripts = Counter(farms.script_of(s.name) for s in real)
+    farm_scripts = sum((f.scripts for f in farm_map.values()), Counter())
+    log.info("Steam lists %d entries: %d real servers, %d farm listings on %d farm IPs",
+             len(listed_all), len(real), farm_listings, len(farm_map))
+    log.info("Names in Chinese characters: %d real servers, %d farm listings "
+             "(Japanese kana: %d / %d, Korean: %d / %d)",
+             real_scripts["han"], farm_scripts["han"], real_scripts["kana"], farm_scripts["kana"],
+             real_scripts["hangul"], farm_scripts["hangul"])
+    return listed_all, real, farm_map, [Result(s) for s in real], samples
+
+
+def _save_farms(conn, farm_map, samples: list[Result], now: dt.datetime) -> None:
+    queried = Counter(r.listed.ip for r in samples)
+    answered = Counter(r.listed.ip for r in samples if r.info)
+    db.record_farms(conn, farm_map, answered, queried, now)
+
+
 def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: bool) -> None:
     with conn.cursor() as cur:
         for r in results:
@@ -142,10 +168,8 @@ async def full_scan() -> None:
     log.info("Full scan %d starting", run_id)
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
-            listed = await steam.get_server_list(client)
-            log.info("Steam lists %d DayZ servers", len(listed))
-            results = [Result(s) for s in listed]
-            await _paced(results, lambda r: _query_server(r, want_rules=True),
+            listed_all, listed, farm_map, results, samples = await _list_servers(client)
+            await _paced(results + samples, lambda r: _query_server(r, want_rules=True),
                          config.QUERY_RATE, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             decoded = sum(1 for r in results if r.mods_source == "a2s")
@@ -153,6 +177,7 @@ async def full_scan() -> None:
 
             dzsa_used = await _dzsa_pass(client, results)
             _write_results(conn, results, now, with_mods=True)
+            _save_farms(conn, farm_map, samples, now)
 
             ids = db.mods_needing_details(conn)
             log.info("Fetching Workshop details for %d mods", len(ids))
@@ -169,6 +194,8 @@ async def full_scan() -> None:
                 steam_listed_players=sum(r.listed.players for r in results),
                 a2s_players=sum(r.info.players for r in results if r.info),
                 steam_total_players=total_players,
+                farm_ips=len(farm_map),
+                farm_listings=sum(f.count for f in farm_map.values()),
             )
             removed = db.roll_up_old_checks(conn)
             if removed:
@@ -176,7 +203,8 @@ async def full_scan() -> None:
 
         db.finish_run(conn, run_id, servers_listed=len(listed), servers_queried=len(results),
                       servers_answered=answered, rules_decoded=decoded, dzsa_used=dzsa_used,
-                      mods_fetched=len(items))
+                      mods_fetched=len(items), steam_listings=len(listed_all),
+                      farm_ips=len(farm_map), farm_listings=sum(f.count for f in farm_map.values()))
         log.info("Full scan %d done", run_id)
         _analyse(conn)
     except Exception as e:
@@ -194,14 +222,17 @@ async def light_check() -> None:
     log.info("Light check %d starting", run_id)
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
-            listed = await steam.get_server_list(client)
-            results = [Result(s) for s in listed]
-            await _paced(results, lambda r: _query_server(r, want_rules=False),
+            listed_all, listed, farm_map, results, samples = await _list_servers(client)
+            await _paced(results + samples, lambda r: _query_server(r, want_rules=False),
                          config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             _write_results(conn, results, now, with_mods=False)
+            _save_farms(conn, farm_map, samples, now)
+            farm_listings = sum(f.count for f in farm_map.values())
+            db.save_daily_stats(conn, now.date(), farm_ips=len(farm_map), farm_listings=farm_listings)
         db.finish_run(conn, run_id, servers_listed=len(listed), servers_queried=len(results),
-                      servers_answered=answered)
+                      servers_answered=answered, steam_listings=len(listed_all),
+                      farm_ips=len(farm_map), farm_listings=farm_listings)
         log.info("Light check %d done: %d listed, %d answered", run_id, len(listed), answered)
         _analyse(conn)
     except Exception as e:

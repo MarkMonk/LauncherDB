@@ -113,6 +113,35 @@ def collect() -> dict:
                 SELECT method, count(*) AS servers, round(avg(confidence)) AS confidence
                 FROM server_links GROUP BY 1 ORDER BY 2 DESC
             """)
+            farm_totals = _rows(cur, """
+                SELECT count(*) AS farm_ips, coalesce(sum(listings), 0) AS farm_listings,
+                       coalesce(sum(han_names), 0) AS han_names,
+                       coalesce(sum(kana_names), 0) AS kana_names,
+                       coalesce(sum(hangul_names), 0) AS hangul_names,
+                       coalesce(sum(sample_answered), 0) AS sample_answered,
+                       coalesce(sum(sample_queried), 0) AS sample_queried
+                FROM farms WHERE last_seen > now() - interval '24 hours'
+            """)[0]
+            farm_totals["top"] = _rows(cur, """
+                SELECT host(ip) AS ip, listings, maps, han_names, sample_answered, sample_queried,
+                       name_samples[1:2] AS names
+                FROM farms WHERE last_seen > now() - interval '24 hours'
+                ORDER BY listings DESC LIMIT 10
+            """)
+            farm_totals["networks"] = _rows(cur, """
+                SELECT host(network(set_masklen(ip, 24))) || '/24' AS network,
+                       count(*) AS ips, sum(listings) AS listings
+                FROM farms WHERE last_seen > now() - interval '24 hours' AND family(ip) = 4
+                GROUP BY 1 ORDER BY 3 DESC LIMIT 10
+            """)
+            names = _rows(cur, r"""
+                SELECT count(*) FILTER (WHERE current_name ~ '[぀-ヿ]')       AS kana,
+                       count(*) FILTER (WHERE current_name ~ '[가-힯]')       AS hangul,
+                       count(*) FILTER (WHERE current_name ~ '[㐀-䶿一-鿿豈-﫿]'
+                                        AND current_name !~ '[぀-ヿ가-힯]') AS han,
+                       count(*) AS servers
+                FROM servers WHERE last_seen > now() - interval '24 hours'
+            """)[0]
     finally:
         conn.close()
 
@@ -120,6 +149,7 @@ def collect() -> dict:
         "generated_at": dt.datetime.now(dt.timezone.utc),
         "totals": totals, "latest_check": latest, "runs": runs, "days": days,
         "top_mods": top_mods, "maps": maps, "perspective": persp, "kinds": kinds, "trust": trust,
+        "farms": farm_totals, "real_server_name_scripts": names,
     }
     return json.loads(json.dumps(data, default=_jsonable))
 

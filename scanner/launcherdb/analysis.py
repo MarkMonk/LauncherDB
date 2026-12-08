@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 # Points taken off for each warning sign.
 POINTS = {
+    "on_farm_ip": 40,                # shares an IP with a server farm
     "not_answering": 40,
     "inflated_players": 35,          # Steam count higher than the server's own on most checks
     "inflated_players_once": 15,     # ... on some checks
@@ -202,12 +203,14 @@ class Context:
     ip_counts: Counter
     current_version: tuple[int, int] | None
     data_since: dt.datetime   # first scan in the database
+    farm_ips: dict = field(default_factory=dict)   # ip -> listings, for farms seen in the last day
 
 
-def build_context(facts: list[ServerFacts], now: dt.datetime, data_since: dt.datetime) -> Context:
+def build_context(facts: list[ServerFacts], now: dt.datetime, data_since: dt.datetime,
+                  farm_ips: dict | None = None) -> Context:
     versions = Counter(v for f in facts if f.answered_24h and (v := _version_key(f.version)))
     current = versions.most_common(1)[0][0] if versions else None
-    return Context(now, Counter(f.ip for f in facts), current, data_since)
+    return Context(now, Counter(f.ip for f in facts), current, data_since, farm_ips or {})
 
 
 def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
@@ -220,6 +223,9 @@ def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
 
     def add(code, detail):
         reasons.append({"code": code, "points": POINTS[code], "detail": detail})
+
+    if f.ip in ctx.farm_ips:
+        add("on_farm_ip", f"Shares {f.ip} with a server farm of {ctx.farm_ips[f.ip]} mostly empty listings")
 
     answered_recently = f.last_answered is not None and f.last_answered > ctx.now - dt.timedelta(hours=24)
     if f.answered_24h == 0 and not answered_recently:
@@ -331,6 +337,12 @@ def load_facts(conn, now: dt.datetime) -> list[ServerFacts]:
                 for row in cur.fetchall()]
 
 
+def _farm_ips(conn, now: dt.datetime) -> dict:
+    with conn.cursor() as cur:
+        cur.execute("SELECT host(ip), listings FROM farms WHERE last_seen > %s - interval '26 hours'", (now,))
+        return dict(cur.fetchall())
+
+
 def _data_since(conn) -> dt.datetime | None:
     with conn.cursor() as cur:
         cur.execute("SELECT min(started_at) FROM scan_runs")
@@ -345,7 +357,7 @@ def run(conn, now: dt.datetime | None = None) -> dict:
         return {"servers": 0}
     prints = {f.id: fingerprint(f) for f in facts}
     links = find_duplicates(facts, prints)
-    ctx = build_context(facts, now, _data_since(conn) or now)
+    ctx = build_context(facts, now, _data_since(conn) or now, _farm_ips(conn, now))
 
     rows = []
     buckets = Counter()

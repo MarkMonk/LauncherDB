@@ -40,6 +40,11 @@ FULL_SCAN_CRON = os.environ.get("FULL_SCAN_CRON", "7 4 * * *")
 LIGHT_CHECK_CRON = os.environ.get("LIGHT_CHECK_CRON", "37 */2 * * *")
 RUN_FULL_SCAN_ON_START = os.environ.get("RUN_FULL_SCAN_ON_START", "1") == "1"
 
+# Server farms: IPs with at least this many listings, nearly all empty.
+FARM_MIN_LISTINGS = _int("FARM_MIN_LISTINGS", 50)
+FARM_EMPTY_SHARE = _float("FARM_EMPTY_SHARE", 0.95)
+FARM_SAMPLE = _int("FARM_SAMPLE", 3)                  # listings queried directly per farm IP
+
 # Phase 2 trust score thresholds.
 INFLATION_MARGIN = _int("INFLATION_MARGIN", 5)        # Steam may exceed the server's own count by
 INFLATION_RATIO = _float("INFLATION_RATIO", 0.2)      # max(margin, ratio * own count) before it counts

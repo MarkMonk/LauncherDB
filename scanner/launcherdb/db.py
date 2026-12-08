@@ -232,3 +232,42 @@ def roll_up_old_checks(conn: psycopg.Connection, days: int = 90) -> int:
         n = cur.rowcount
     conn.commit()
     return n
+
+
+def record_farms(conn, farms: dict, answered: dict[str, int], queried: dict[str, int],
+                 now: dt.datetime) -> None:
+    """Upsert one row per farm IP; `answered`/`queried` count the sampled listings per IP."""
+    rows = []
+    for ip, f in farms.items():
+        sc = f.scripts
+        rows.append((ip, now, now, f.count, f.count, f.empty, f.steam_players, f.maps,
+                     f.name_samples, sc.get("han", 0), sc.get("kana", 0), sc.get("hangul", 0),
+                     queried.get(ip, 0), answered.get(ip, 0)))
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO farms (ip, first_seen, last_seen, listings, listings_peak, empty_listings,
+                               steam_players, maps, name_samples, han_names, kana_names,
+                               hangul_names, sample_queried, sample_answered)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (ip) DO UPDATE SET
+                last_seen = EXCLUDED.last_seen, listings = EXCLUDED.listings,
+                listings_peak = GREATEST(farms.listings_peak, EXCLUDED.listings_peak),
+                empty_listings = EXCLUDED.empty_listings, steam_players = EXCLUDED.steam_players,
+                maps = EXCLUDED.maps, name_samples = EXCLUDED.name_samples,
+                han_names = EXCLUDED.han_names, kana_names = EXCLUDED.kana_names,
+                hangul_names = EXCLUDED.hangul_names, sample_queried = EXCLUDED.sample_queried,
+                sample_answered = EXCLUDED.sample_answered
+            """,
+            rows,
+        )
+        cur.executemany(
+            """
+            INSERT INTO farm_daily (ip, date, listings_peak, checks) VALUES (%s, %s, %s, 1)
+            ON CONFLICT (ip, date) DO UPDATE SET
+                listings_peak = GREATEST(farm_daily.listings_peak, EXCLUDED.listings_peak),
+                checks = farm_daily.checks + 1
+            """,
+            [(ip, now.date(), f.count) for ip, f in farms.items()],
+        )
+    conn.commit()

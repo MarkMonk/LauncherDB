@@ -35,6 +35,20 @@ map, the scanner guesses it from the server name.
 Steam server list plus one `A2S_INFO` per server. Records Steam's and the server's own player
 counts side by side, which phase 2 uses to spot fake servers.
 
+### Server farms
+
+Steam lists over 200,000 DayZ servers, but most sit on a few hundred IPs that each publish up to
+200 empty listings. At list time, an IP with at least `FARM_MIN_LISTINGS` (50) listings, of which
+at least `FARM_EMPTY_SHARE` (95%) are empty, counts as a farm:
+
+- Only `FARM_SAMPLE` (3) of its listings are queried, to see whether it answers at all.
+- It is stored once in `farms` (listings, maps, sample names, how many are named in Chinese /
+  Japanese / Korean characters, sample answers) and per day in `farm_daily`. It is not stored
+  as hundreds of rows in `servers`.
+- Listings on that IP that have players are kept as normal servers. Their trust score gets
+  `on_farm_ip` (40 points).
+- `daily_stats` and `scan_runs` record farm IPs and farm listings, next to the real server count.
+
 ### Duplicates and trust score (phase 2)
 
 After every full scan and light check, `analysis.py` recomputes this for every server listed in
@@ -50,6 +64,7 @@ the last day:
 
   | Code | Points | Meaning |
   | --- | --- | --- |
+  | `on_farm_ip` | 40 | Shares an IP with a server farm |
   | `not_answering` | 40 | Steam lists it, but it didn't answer a direct query in 24 hours |
   | `inflated_players` | 35 | Steam showed more players than the server's own count on most checks (15 if only some) |
   | `over_capacity` | 30 | More players than slots |

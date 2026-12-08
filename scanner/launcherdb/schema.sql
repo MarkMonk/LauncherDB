@@ -156,3 +156,36 @@ CREATE TABLE IF NOT EXISTS server_links (
     last_detected   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS server_links_main_idx ON server_links (main_server_id);
+
+-- Server farms: one row per IP that lists large numbers of empty servers (see farms.py).
+CREATE TABLE IF NOT EXISTS farms (
+    ip              INET        PRIMARY KEY,
+    first_seen      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    listings        INTEGER     NOT NULL,   -- at the latest check
+    listings_peak   INTEGER     NOT NULL,   -- most ever seen
+    empty_listings  INTEGER     NOT NULL,
+    steam_players   INTEGER     NOT NULL,
+    maps            TEXT[],
+    name_samples    TEXT[],
+    han_names       INTEGER     NOT NULL DEFAULT 0,  -- listings named in Chinese characters
+    kana_names      INTEGER     NOT NULL DEFAULT 0,
+    hangul_names    INTEGER     NOT NULL DEFAULT 0,
+    sample_queried  INTEGER     NOT NULL DEFAULT 0,  -- latest check
+    sample_answered INTEGER     NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS farms_last_seen_idx ON farms (last_seen);
+
+CREATE TABLE IF NOT EXISTS farm_daily (
+    ip             INET    NOT NULL,
+    date           DATE    NOT NULL,
+    listings_peak  INTEGER NOT NULL,
+    checks         INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (ip, date)
+);
+
+ALTER TABLE daily_stats ADD COLUMN IF NOT EXISTS farm_ips        INTEGER;
+ALTER TABLE daily_stats ADD COLUMN IF NOT EXISTS farm_listings   INTEGER;
+ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS steam_listings  INTEGER;  -- everything Steam listed
+ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS farm_ips        INTEGER;
+ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS farm_listings   INTEGER;

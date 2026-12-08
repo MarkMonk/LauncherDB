@@ -119,3 +119,69 @@ def test_analysis_round_trip(conn):
     with conn.cursor() as cur:
         cur.execute("SELECT trust_score, trust_reasons->0->>'code' FROM servers WHERE ip = '2.2.2.2'")
         assert cur.fetchone() == (100, "override")
+
+
+def test_farms_round_trip_and_trust_reason(conn):
+    from launcherdb import a2s, analysis, db, farms, steam
+    from launcherdb.scan import Result, _save_farms, _write_results
+
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    rows = [steam.ListedServer("6.6.6.6", 27000 + i, 2302, None, "农场 farm", "enoch", "1.28.1", 0, 60, "")
+            for i in range(60)]
+    rows.append(steam.ListedServer("6.6.6.6", 28000, 2302, "55", "Real on farm IP", "enoch", "1.28.1", 9, 60, ""))
+    real, farm_map = farms.split(rows)
+    assert len(real) == 1 and farm_map["6.6.6.6"].count == 61
+
+    samples = [Result(s, farm=True) for s in farm_map["6.6.6.6"].sample(3)]
+    samples[0].info = a2s.ServerInfo("x", "enoch", "dayz", "DayZ", 0, 0, 60, 0, "d", "l", False, True, "1.28.1")
+    _save_farms(conn, farm_map, samples, now)
+    _save_farms(conn, farm_map, samples, now + dt.timedelta(hours=2))
+    _write_results(conn, [Result(real[0])], now, with_mods=False)
+    analysis.run(conn, now + dt.timedelta(hours=2))
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT listings, empty_listings, han_names, sample_queried, sample_answered, maps FROM farms")
+        assert cur.fetchone() == (61, 60, 60, 3, 1, ["enoch"])
+        cur.execute("SELECT checks FROM farm_daily")
+        assert cur.fetchone()[0] == 2
+        cur.execute("SELECT count(*) FROM servers")
+        assert cur.fetchone()[0] == 1            # farm listings are not stored as servers
+        cur.execute("SELECT trust_reasons FROM servers")
+        assert "on_farm_ip" in {r["code"] for r in cur.fetchone()[0]}
+
+    from launcherdb import config, status
+    s = status.collect()
+    assert s["farms"]["farm_ips"] == 1 and s["farms"]["han_names"] == 60
+    assert s["real_server_name_scripts"]["servers"] == 1
+
+
+@pytest.mark.asyncio
+async def test_light_check_end_to_end_with_farm(conn, monkeypatch):
+    from launcherdb import a2s, config, scan, steam
+    monkeypatch.setattr(config, "QUERY_RATE", 0)   # no pacing in tests
+    listed = [steam.ListedServer("6.6.6.6", 27000 + i, 2302, None, "spam", "enoch", "1.28.1", 0, 60, "")
+              for i in range(100)]
+    listed += [steam.ListedServer("1.1.1.1", 27016, 2302, "9", "Real", "chernarusplus", "1.28.1", 5, 60,
+                                  "battleye,privHive,lqs2")]
+    queried = []
+
+    async def fake_list(client):
+        return listed
+
+    async def fake_info(host, port, timeout=2.5):
+        queried.append((host, port))
+        return a2s.ServerInfo("Real", "chernarusplus", "dayz", "DayZ", 0, 5, 60, 0, "d", "l", False, True,
+                              "1.28.1", keywords="battleye,privHive,lqs2")
+
+    monkeypatch.setattr(steam, "get_server_list", fake_list)
+    monkeypatch.setattr(a2s, "query_info", fake_info)
+    await scan.light_check()
+
+    assert len(queried) == 1 + config.FARM_SAMPLE         # the farm is only sampled
+    with conn.cursor() as cur:
+        cur.execute("SELECT servers_listed, steam_listings, farm_ips, farm_listings, error FROM scan_runs")
+        assert cur.fetchone() == (1, 101, 1, 100, None)
+        cur.execute("SELECT farm_ips, farm_listings FROM daily_stats")
+        assert cur.fetchone() == (1, 100)
+        cur.execute("SELECT current_name, map_name, trust_score FROM servers")
+        assert cur.fetchone() == ("Real", "Chernarus", 100)
