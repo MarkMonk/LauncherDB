@@ -15,7 +15,7 @@ trust score come in later phases.
 
 ### Full daily scan
 
-1. Fetch every DayZ server from the Steam Web API (`IGameServersService/GetServerList`), split by map if one request is capped.
+1. Fetch every DayZ server from the Steam Web API (`IGameServersService/GetServerList`). Steam caps one request at 10,000, so capped requests are split by map, then by yes/no filters. A split is used only if its two halves really add up (some filters silently return nothing), and capped responses are always kept, so a bad split can never lose servers.
 2. Query each server with `A2S_INFO` and `A2S_RULES`, paced at `QUERY_RATE` servers per second.
 3. Decode the mod list DayZ packs into `A2S_RULES`; where that fails, ask the DZSA launcher API.
 4. Fetch Workshop details (title, author, size, subscribers, dependencies, removed/banned) for new or stale mods.

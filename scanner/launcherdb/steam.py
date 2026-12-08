@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass
 
 import httpx
@@ -14,10 +15,10 @@ API = "https://api.steampowered.com"
 
 # Maps used to split the server list when one request hits the size limit.
 SPLIT_MAPS = [
-    "chernarusplus", "enoch", "sakhal", "deerisle", "namalsk", "banov",
-    "esseker", "takistanplus", "pnw", "alteria", "rostow", "melkart",
+    "chernarusplus", "enoch", "sakhal", "deerisle", "namalsk", "nasdara", "banov",
+    "esseker", "takistanplus", "pnw", "alteria", "rostow", "melkart", "nhchernobyl",
+    "pripyat", "exclusionzone",
 ]
-
 
 @dataclass
 class ListedServer:
@@ -67,8 +68,21 @@ async def _get_list(client: httpx.AsyncClient, filter_: str) -> list[dict]:
     return r.json().get("response", {}).get("servers", []) or []
 
 
-# Yes/no filters used to split a request further when it is still capped.
-SPLIT_FLAGS = ["noplayers", "password", "secure", "dedicated"]
+# Two-way splits tried, in order, on a request that is still capped. Each pair selects
+# two halves that together should cover the capped request. A split is only used if the
+# halves really do: some filters (Steam ignores \password\1, for one) make both halves
+# come back empty, and splitting on them used to throw away the whole capped result.
+SPLITS = [
+    ("\\noplayers\\1", "\\nor\\1\\noplayers\\1"),
+    ("\\password\\0", "\\nor\\1\\password\\0"),
+    ("\\secure\\1", "\\nor\\1\\secure\\1"),
+    ("\\linux\\1", "\\nor\\1\\linux\\1"),
+    ("\\gametype\\no3rd", "\\nor\\1\\gametype\\no3rd"),
+    ("\\gametype\\privHive", "\\nor\\1\\gametype\\privHive"),
+    ("\\gametype\\shard", "\\nor\\1\\gametype\\shard"),
+    ("\\gametype\\external", "\\nor\\1\\gametype\\external"),
+    ("\\dedicated\\1", "\\nor\\1\\dedicated\\1"),
+]
 
 
 def _capped(n: int) -> bool:
@@ -76,35 +90,84 @@ def _capped(n: int) -> bool:
     return n >= min(config.STEAM_LIST_LIMIT, 10000) - 1
 
 
-async def _get_all(client: httpx.AsyncClient, filter_: str, flags: list[str]) -> list[dict]:
-    servers = await _get_list(client, filter_)
-    log.info("  filter %s -> %d servers", filter_, len(servers))
-    if not _capped(len(servers)):
-        return servers
-    if not flags:
-        log.warning("Filter %r still capped at %d; some servers may be missing", filter_, len(servers))
-        return servers
-    flag, rest = flags[0], flags[1:]
-    log.info("Filter %r capped; splitting on %s", filter_, flag)
-    return (await _get_all(client, f"{filter_}\\{flag}\\1", rest)
-            + await _get_all(client, f"{filter_}\\nor\\1\\{flag}\\1", rest))
+def _describe(rows: list[dict]) -> str:
+    """Short summary of a capped response, to tell spam hosts from an ignored filter."""
+    ips = Counter(r.get("addr", "").rsplit(":", 1)[0] for r in rows)
+    maps = Counter((r.get("map") or "").lower() for r in rows)
+    top_ip, top_ip_n = ips.most_common(1)[0] if ips else ("-", 0)
+    return (f"{len(ips)} distinct IPs (busiest {top_ip}: {top_ip_n}), "
+            f"maps {dict(maps.most_common(3))}")
+
+
+class _Lister:
+    """Runs list requests with a request budget, splitting capped ones."""
+
+    def __init__(self, client: httpx.AsyncClient):
+        self.client = client
+        self.requests = 0
+        self.out_of_budget = False
+
+    async def fetch(self, filter_: str) -> list[dict] | None:
+        if self.requests >= config.STEAM_LIST_MAX_REQUESTS:
+            if not self.out_of_budget:
+                log.warning("Server list request budget (%d) used up; some servers may be missing",
+                            config.STEAM_LIST_MAX_REQUESTS)
+            self.out_of_budget = True
+            return None
+        self.requests += 1
+        rows = await _get_list(self.client, filter_)
+        log.info("  filter %s -> %d servers", filter_, len(rows))
+        return rows
+
+    async def expand(self, filter_: str, rows: list[dict], splits: list[tuple[str, str]]) -> list[dict]:
+        """All servers matching filter_, given its (possibly capped) first response.
+        The capped response itself is always kept; splits only add to it."""
+        if not _capped(len(rows)):
+            return rows
+        log.info("Filter %r capped: %s", filter_, _describe(rows))
+        for i, (a, b) in enumerate(splits):
+            ra = await self.fetch(filter_ + a)
+            rb = await self.fetch(filter_ + b) if ra is not None else None
+            if ra is None or rb is None:
+                break
+            if len(ra) + len(rb) < len(rows):
+                log.info("Split %s on %r is broken (%d + %d < %d); trying the next one",
+                         a, filter_, len(ra), len(rb), len(rows))
+                continue
+            if not ra or not rb:
+                log.info("Split %s does not divide %r; trying the next one", a, filter_)
+                continue
+            rest = splits[i + 1:]
+            return (rows
+                    + await self.expand(filter_ + a, ra, rest)
+                    + await self.expand(filter_ + b, rb, rest))
+        log.warning("Filter %r still capped at %d after all splits; adding one server per IP",
+                    filter_, len(rows))
+        extra = await self.fetch(filter_ + "\\collapse_addr_hash\\1")
+        return rows + (extra or [])
 
 
 async def get_server_list(client: httpx.AsyncClient) -> list[ListedServer]:
     """Every DayZ server Steam knows about. Requests are split by map, then by yes/no
     filters, until none hits Steam's per-request cap."""
+    lister = _Lister(client)
     base = f"\\appid\\{config.DAYZ_APP_ID}"
-    servers = await _get_list(client, base)
-    log.info("  filter %s -> %d servers", base, len(servers))
+    servers = await lister.fetch(base) or []
     if _capped(len(servers)):
         log.info("Server list capped at %d; splitting by map", len(servers))
-        servers = []
         for m in SPLIT_MAPS:
-            servers += await _get_all(client, f"{base}\\map\\{m}", SPLIT_FLAGS)
+            f = f"{base}\\map\\{m}"
+            rows = await lister.fetch(f)
+            if rows is None:
+                break
+            servers += await lister.expand(f, rows, SPLITS)
         nor = f"\\nor\\{len(SPLIT_MAPS)}" + "".join(f"\\map\\{m}" for m in SPLIT_MAPS)
-        servers += await _get_all(client, base + nor, SPLIT_FLAGS)
+        rows = await lister.fetch(base + nor)
+        if rows is not None:
+            servers += await lister.expand(base + nor, rows, SPLITS)
 
-    log.info("Server list requests returned %d entries before de-duplication", len(servers))
+    log.info("Server list: %d requests returned %d entries before de-duplication",
+             lister.requests, len(servers))
     seen = set()
     out = []
     for s in servers:
@@ -116,6 +179,7 @@ async def get_server_list(client: httpx.AsyncClient) -> list[ListedServer]:
             continue
         seen.add(key)
         out.append(parsed)
+    log.info("Server list: %d unique servers", len(out))
     return out
 
 

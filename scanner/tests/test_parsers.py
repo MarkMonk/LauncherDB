@@ -114,26 +114,72 @@ async def test_query_info_against_local_udp_server():
         transport.close()
 
 
+def _make(n, tag):
+    return [{"addr": f"10.{tag}.{i // 250}.{i % 250}:27016"} for i in range(n)]
+
+
 @pytest.mark.asyncio
 async def test_server_list_splits_until_under_cap(monkeypatch):
     from launcherdb import steam
 
-    def make(n, tag):
-        return [{"addr": f"10.{tag}.{i // 250}.{i % 250}:27016"} for i in range(n)]
-
     async def fake_get_list(client, f):
         if f == "\\appid\\221100":
-            return make(9999, 0)
+            return _make(9999, 0)
         if f.endswith("\\map\\chernarusplus"):
-            return make(9999, 1)  # still capped: must split on noplayers
+            return _make(9999, 1)  # still capped: must split on noplayers
         if f.endswith("\\map\\chernarusplus\\noplayers\\1"):
-            return make(4000, 2)
+            return _make(4000, 2)
         if f.endswith("\\map\\chernarusplus\\nor\\1\\noplayers\\1"):
-            return make(7000, 3)
+            return _make(7000, 3)
         if "\\nor\\" in f and "\\map\\enoch" in f:
-            return make(500, 4)
+            return _make(500, 4)
         return []
 
     monkeypatch.setattr(steam, "_get_list", fake_get_list)
     servers = await steam.get_server_list(None)
-    assert len(servers) == 4000 + 7000 + 500
+    # Capped responses are kept too, so nothing they listed is lost.
+    assert len(servers) == 9999 + 9999 + 4000 + 7000 + 500
+
+
+@pytest.mark.asyncio
+async def test_broken_split_keeps_capped_rows_and_tries_next(monkeypatch):
+    """Steam returns nothing for both password=1 halves; that must not drop the servers."""
+    from launcherdb import steam
+    monkeypatch.setattr(steam, "SPLITS", [
+        ("\\password\\1", "\\nor\\1\\password\\1"),   # broken: 0 + 0
+        ("\\secure\\1", "\\nor\\1\\secure\\1"),       # works
+    ])
+    calls = []
+
+    async def fake_get_list(client, f):
+        calls.append(f)
+        if f == "\\appid\\221100":
+            return _make(9999, 0)
+        if f.endswith("\\map\\enoch"):
+            return _make(9999, 1)
+        if f.endswith("\\map\\enoch\\secure\\1"):
+            return _make(6000, 2)
+        if f.endswith("\\map\\enoch\\nor\\1\\secure\\1"):
+            return _make(5000, 3)
+        return []
+
+    monkeypatch.setattr(steam, "_get_list", fake_get_list)
+    servers = await steam.get_server_list(None)
+    assert len(servers) == 9999 + 9999 + 6000 + 5000
+    assert any(c.endswith("\\map\\enoch\\password\\1") for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_request_budget_stops_splitting(monkeypatch):
+    from launcherdb import config, steam
+    monkeypatch.setattr(config, "STEAM_LIST_MAX_REQUESTS", 5)
+    calls = []
+
+    async def fake_get_list(client, f):
+        calls.append(f)
+        return _make(9999, len(calls) % 200)
+
+    monkeypatch.setattr(steam, "_get_list", fake_get_list)
+    servers = await steam.get_server_list(None)
+    assert len(calls) == 5
+    assert servers  # whatever was fetched is still returned
