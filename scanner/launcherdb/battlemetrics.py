@@ -39,6 +39,10 @@ class AuthNeeded(Exception):
     pass
 
 
+class Rejected(Exception):
+    """HTTP 400: BattleMetrics didn't accept the parameters (e.g. a range it won't serve)."""
+
+
 class _Client:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
@@ -66,6 +70,8 @@ class _Client:
                 continue
             if r.status_code in (401, 403):
                 raise AuthNeeded(f"HTTP {r.status_code}")
+            if r.status_code == 400:
+                raise Rejected(r.text[:300])
             if r.status_code >= 500:
                 await asyncio.sleep(10 * (attempt + 1))
                 continue
@@ -185,14 +191,39 @@ async def backfill(conn, client: httpx.AsyncClient, now: dt.datetime | None = No
     log.info("BattleMetrics: %d of %d trusted busy servers matched", len(found), stats["candidates"])
 
     order = sorted(found, key=lambda sid: -peaks.get(sid, 0))[:config.BM_MAX_SERVERS]
+    # Days each series is asked for. A range BattleMetrics rejects is halved (down to a
+    # quarter) and the working length kept for the rest of the run.
+    days_for = {(m, p, r): d for m, p, r, d in SERIES}
+    dropped: set = set()
     for i, sid in enumerate(order):
         bm_id = found[sid]["id"]
         try:
-            for metric, path, res, days in SERIES:
-                params = {"start": _iso(now - dt.timedelta(days=days)), "stop": _iso(now),
-                          "resolution": str(res)}
-                payload = await bm.get(f"/servers/{bm_id}/{path}", params)
-                stats["points"] += _store(conn, sid, metric, res, parse_points(payload))
+            stored_any = False
+            for metric, path, res, days0 in SERIES:
+                key = (metric, path, res)
+                while key not in dropped:
+                    days = days_for[key]
+                    params = {"start": _iso(now - dt.timedelta(days=days)), "stop": _iso(now),
+                              "resolution": str(res)}
+                    try:
+                        payload = await bm.get(f"/servers/{bm_id}/{path}", params)
+                    except Rejected as e:
+                        shorter = days // 2
+                        if shorter < max(1, days0 // 4):
+                            dropped.add(key)
+                            log.warning("BattleMetrics rejects %s at %d-minute resolution even for %d "
+                                        "days; skipping it: %s", path, res, days, e)
+                        else:
+                            days_for[key] = shorter
+                            log.warning("BattleMetrics rejected %s for %d days at %d-minute resolution "
+                                        "(%s); trying %d days", path, days, res, e, shorter)
+                        continue
+                    stats["points"] += _store(conn, sid, metric, res, parse_points(payload))
+                    stored_any = True
+                    break
+            if not stored_any:
+                conn.rollback()
+                continue
             with conn.cursor() as cur:
                 cur.execute("UPDATE servers SET bm_backfilled_at = %s WHERE id = %s", (now, sid))
             conn.commit()
@@ -209,4 +240,6 @@ async def backfill(conn, client: httpx.AsyncClient, now: dt.datetime | None = No
         if i and i % 200 == 0:
             log.info("BattleMetrics: %d / %d servers imported", i, len(order))
     stats["requests"] = bm.requests
+    stats["days_used"] = {f"{m}/{r}": d for (m, _p, r), d in days_for.items() if (m, _p, r) not in dropped}
+    stats["skipped_series"] = sorted(f"{m}/{r}" for m, _p, r in dropped)
     return stats

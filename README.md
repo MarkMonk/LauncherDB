@@ -193,7 +193,8 @@ the last day:
   bm_first_seen`). For servers our checks trust (score ≥ `BM_MIN_TRUST`, visible, had
   players in the last 3 days), matched on IP and port from BattleMetrics' DayZ list: player
   counts hourly for 30 days and daily for 180 days, and daily downtime for 90 days, imported
-  once per server. `bm_first_seen` is when BattleMetrics first saw the server. Needs
+  once per server (a range BattleMetrics rejects is halved and retried, and whatever it
+  serves is kept). `bm_first_seen` is when BattleMetrics first saw the server. Needs
   `BM_TOKEN` (BattleMetrics refuses requests without one, checked 9 Dec 2026); 250 requests
   a minute with it. For our own gap-filling and checks:
   check BattleMetrics' terms before showing this data on the public site.

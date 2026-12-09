@@ -593,7 +593,8 @@ async def test_history_imports_with_fake_sites(conn, monkeypatch):
         w = await workshop_history.backfill(conn, client)
         b = await battlemetrics.backfill(conn, client)
     assert w["mods"] == 1 and w["dates_added"] == 2
-    assert b == {"candidates": 1, "matched": 1, "imported": 1, "points": 3, "requests": 5, "auth_needed": False}
+    assert {k: b[k] for k in ("candidates", "matched", "imported", "points", "requests", "auth_needed")} == \
+        {"candidates": 1, "matched": 1, "imported": 1, "points": 3, "requests": 5, "auth_needed": False}
     with conn.cursor() as cur:
         cur.execute("SELECT bm_id, bm_rank, bm_first_seen::date, bm_backfilled_at IS NOT NULL FROM servers "
                     "WHERE ip = '7.7.7.7'")
@@ -650,3 +651,41 @@ async def test_changelog_page_budget(conn, monkeypatch):
         w = await workshop_history.backfill(conn, client)
         assert w["mods"] == 2 and w["stopped"].startswith("page budget")
         assert (await workshop_history.backfill(conn, client))["mods"] == 1   # the rest next run
+
+
+
+@pytest.mark.asyncio
+async def test_bm_rejected_range_is_shortened(conn, monkeypatch):
+    import httpx
+
+    from launcherdb import a2s, analysis, battlemetrics, config, steam
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "BM_PER_MINUTE", 100000)
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    busy = steam.ListedServer("8.8.4.4", 27016, 2302, "84", "Busy", "enoch", "1.30", 20, 60, "mod")
+    info = a2s.ServerInfo("Busy", "enoch", "dayz", "DayZ", 0, 20, 60, 0, "d", "l", False, True, "1.30")
+    _write_results(conn, [Result(busy, info)], now, with_mods=False)
+    analysis.run(conn, now)
+    asked = []
+
+    def handler(request):
+        u = request.url
+        if u.path == "/servers":
+            return httpx.Response(200, json={"data": [{"id": "5", "attributes": {
+                "ip": "8.8.4.4", "port": 2302, "portQuery": 27016, "players": 20}}], "links": {}})
+        start = dt.datetime.fromisoformat(u.params["start"].replace("Z", "+00:00"))
+        days = round((now - start).total_seconds() / 86400)
+        asked.append((u.path.rsplit("/", 1)[-1], u.params["resolution"], days))
+        if u.path.endswith("downtime"):
+            return httpx.Response(400, json={"errors": [{"detail": "no"}]})       # never accepted
+        if u.params["resolution"] == "1440" and days > 45:
+            return httpx.Response(400, json={"errors": [{"detail": "range too long"}]})
+        return httpx.Response(200, json={"data": [{"type": "dataPoint", "attributes": {
+            "timestamp": "2026-12-01T00:00:00Z", "value": 9}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        b = await battlemetrics.backfill(conn, client, now)
+    assert b["imported"] == 1 and b["points"] == 2
+    assert b["days_used"] == {"players/60": 30, "players/1440": 45}
+    assert b["skipped_series"] == ["downtime/1440"]
+    assert ("player-count-history", "1440", 180) in asked and ("player-count-history", "1440", 45) in asked
