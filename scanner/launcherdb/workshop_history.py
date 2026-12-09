@@ -28,6 +28,9 @@ COOKIE = "timezoneOffset=0,0; Steam_Language=english"   # dates in UTC, English 
 _ID = re.compile(r'<p\s+id="(\d{9,11})"')
 _TOTAL = re.compile(r"Showing\s+[\d,]+\s*-\s*[\d,]+\s+of\s+([\d,]+)\s+entries", re.I)
 _HEAD = re.compile(r"Update:\s*([^<]+?)\s*<", re.I)
+MAX_REFUSALS = 4     # refusals in a row before the run stops (done mods are kept)
+BACKOFF = 120        # seconds to wait after a refusal
+MAX_DELAY = 20.0
 _FORMATS = ["%d %b, %Y @ %I:%M%p", "%b %d, %Y @ %I:%M%p", "%d %b @ %I:%M%p", "%b %d @ %I:%M%p"]
 
 
@@ -99,19 +102,29 @@ async def backfill(conn, client: httpx.AsyncClient, now: dt.datetime | None = No
     now = now or dt.datetime.now(dt.timezone.utc)
     stats = {"mods": 0, "pages": 0, "dates_added": 0, "unparsed_pages": 0, "stopped": None}
     mods = top_mods(conn, config.CHANGELOG_TOP_MODS) if config.CHANGELOG_TOP_MODS > 0 else []
-    for mod_id in mods:
+    delay = config.CHANGELOG_DELAY
+    refusals = 0
+    for i, mod_id in enumerate(mods):
         times: list[dt.datetime] = []
         total = None
         page = 1
         while page <= config.CHANGELOG_MAX_PAGES:
             if stats["pages"]:
-                await asyncio.sleep(config.CHANGELOG_DELAY)
+                await asyncio.sleep(delay)
             r = await client.get(URL.format(id=mod_id), params={"p": page} if page > 1 else None,
                                  headers={"Cookie": COOKIE}, timeout=30, follow_redirects=True)
             stats["pages"] += 1
             if r.status_code == 429 or r.status_code >= 500:
-                stats["stopped"] = f"HTTP {r.status_code} on mod {mod_id}"
-                break
+                refusals += 1
+                if refusals > MAX_REFUSALS:
+                    stats["stopped"] = f"HTTP {r.status_code} on mod {mod_id} (resumes next run)"
+                    break
+                delay = min(delay * 2, MAX_DELAY)   # Steam is asking us to slow down: back off for good
+                log.info("Steam change notes: HTTP %s, waiting %d s, then one page every %.0f s",
+                         r.status_code, BACKOFF, delay)
+                await asyncio.sleep(BACKOFF)
+                continue                            # same page again
+            refusals = 0
             if r.status_code != 200:
                 break
             got, t = parse_page(r.text, now)
@@ -128,6 +141,8 @@ async def backfill(conn, client: httpx.AsyncClient, now: dt.datetime | None = No
             break
         stats["dates_added"] += _store(conn, mod_id, times, total)
         stats["mods"] += 1
+        if i and i % 25 == 0:
+            log.info("Steam change notes: %d / %d mods, %d dates", i, len(mods), stats["dates_added"])
         if stats["unparsed_pages"] >= 3 and not stats["dates_added"]:
             stats["stopped"] = "change-note pages could not be read"
             break

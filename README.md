@@ -193,12 +193,14 @@ the last day:
   bm_first_seen`). For servers our checks trust (score ≥ `BM_MIN_TRUST`, visible, had
   players in the last 3 days), matched on IP and port from BattleMetrics' DayZ list: player
   counts hourly for 30 days and daily for 180 days, and daily downtime for 90 days, imported
-  once per server. `bm_first_seen` is when BattleMetrics first saw the server. Works without
-  a token at 50 requests a minute; `BM_TOKEN` allows 250. For our own gap-filling and checks:
+  once per server. `bm_first_seen` is when BattleMetrics first saw the server. Needs
+  `BM_TOKEN` (BattleMetrics refuses requests without one, checked 9 Dec 2026); 250 requests
+  a minute with it. For our own gap-filling and checks:
   check BattleMetrics' terms before showing this data on the public site.
 - **Workshop change notes** (`workshop_history.py`, `mod_updates.source = 'changelog'`). Every
   past update date for the top `CHANGELOG_TOP_MODS` (300) mods by servers using them, read
-  once from their public change-note pages at one page every 1.5 seconds. Only dates are
+  once from their public change-note pages at one page every 4 seconds, slowing down
+  further if Steam asks. Only dates are
   kept, not the notes.
 
 ## Deploy

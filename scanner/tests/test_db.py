@@ -608,3 +608,27 @@ async def test_history_imports_with_fake_sites(conn, monkeypatch):
         assert (await battlemetrics.backfill(conn, client))["candidates"] == 0
     from launcherdb import status
     assert status.collect()["history"]["imports"]["bm_imported"] == 1
+
+
+@pytest.mark.asyncio
+async def test_changelog_backs_off_and_retries(conn, monkeypatch):
+    import httpx
+
+    from launcherdb import config, steam, workshop_history
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "CHANGELOG_DELAY", 0)
+    monkeypatch.setattr(workshop_history, "BACKOFF", 0)
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    srv = steam.ListedServer("6.6.6.6", 27016, 2302, "66", "S", "enoch", "1.30", 3, 60, "mod")
+    _write_results(conn, [Result(srv, None, [(1, "A"), (2, "B")], "a2s")], now, with_mods=True)
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        if len(calls) == 2:
+            return httpx.Response(429)
+        return httpx.Response(200, text=f'<p id="{1760000000 + len(calls)}">x</p> Showing 1-1 of 1 entries')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        w = await workshop_history.backfill(conn, client)
+    assert w["mods"] == 2 and w["stopped"] is None and len(calls) == 3   # the refused page was asked again

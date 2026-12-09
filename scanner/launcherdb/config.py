@@ -90,4 +90,4 @@ BM_MAX_SERVERS = _int("BM_MAX_SERVERS", 4000)               # per run, busiest f
 BM_LIST_PAGES = _int("BM_LIST_PAGES", 80)                   # DayZ list pages (100 each) to match IDs
 CHANGELOG_TOP_MODS = _int("CHANGELOG_TOP_MODS", 300)
 CHANGELOG_MAX_PAGES = _int("CHANGELOG_MAX_PAGES", 30)       # 10 entries a page
-CHANGELOG_DELAY = _float("CHANGELOG_DELAY", 1.5)            # seconds between page requests
+CHANGELOG_DELAY = _float("CHANGELOG_DELAY", 4)              # seconds between page requests (doubles on refusal)
