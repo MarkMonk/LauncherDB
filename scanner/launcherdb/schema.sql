@@ -218,3 +218,15 @@ CREATE TABLE IF NOT EXISTS ip_info (
     looked_up_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ip_info_provider_idx ON ip_info (provider);
+
+-- Networks (ASNs) flagged as fake: many listed servers, almost no real players (networks.py).
+CREATE TABLE IF NOT EXISTS fake_networks (
+    asn               INTEGER     PRIMARY KEY,
+    as_name           TEXT,
+    servers           INTEGER     NOT NULL,  -- listed in the last 24h when last evaluated
+    active_servers    INTEGER     NOT NULL,  -- of those, with any real player
+    players_peak_sum  INTEGER     NOT NULL,
+    first_flagged     TIMESTAMPTZ NOT NULL,
+    last_flagged      TIMESTAMPTZ NOT NULL,
+    flagged           BOOLEAN     NOT NULL   -- currently flagged
+);

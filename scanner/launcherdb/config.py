@@ -51,6 +51,13 @@ IPINFO_CONCURRENCY = _int("IPINFO_CONCURRENCY", 10)
 IPINFO_MAX_PER_RUN = _int("IPINFO_MAX_PER_RUN", 20000)
 PTR_TIMEOUT = _float("PTR_TIMEOUT", 3.0)
 
+# Network-level fake detection (see networks.py).
+NETWORK_MIN_SERVERS = _int("NETWORK_MIN_SERVERS", 100)
+NETWORK_MAX_ACTIVE_SHARE = _float("NETWORK_MAX_ACTIVE_SHARE", 0.01)
+NETWORK_MIN_CHECKS = _int("NETWORK_MIN_CHECKS", 6)
+NETWORK_ALLOWLIST = {int(x) for x in os.environ.get("NETWORK_ALLOWLIST", "").replace("AS", "").split(",")
+                     if x.strip().isdigit()}
+
 # Server farms: IPs with at least this many listings, nearly all empty.
 FARM_MIN_LISTINGS = _int("FARM_MIN_LISTINGS", 50)
 FARM_EMPTY_SHARE = _float("FARM_EMPTY_SHARE", 0.95)

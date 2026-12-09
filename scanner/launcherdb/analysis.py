@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 # Points taken off for each warning sign.
 POINTS = {
     "on_farm_ip": 40,                # shares an IP with a server farm
+    "on_fake_network": 30,           # on a network flagged for many listings and no real players
     "not_answering": 40,
     "fake_player_list": 45,          # claims more players than Steam, and its player list disproves it
     "list_confirms_players": 0,      # claims more than Steam, but its player list backs the claim
@@ -77,6 +78,7 @@ class ServerFacts:
     steam_higher_24h: int = 0
     list_fake_24h: int = 0
     list_confirmed_24h: int = 0
+    asn: int | None = None
     mods: list[int] = field(default_factory=list)
 
 
@@ -210,13 +212,14 @@ class Context:
     current_version: tuple[int, int] | None
     data_since: dt.datetime   # first scan in the database
     farm_ips: dict = field(default_factory=dict)   # ip -> listings, for farms seen in the last day
+    fake_asns: dict = field(default_factory=dict)  # asn -> name, networks currently flagged
 
 
 def build_context(facts: list[ServerFacts], now: dt.datetime, data_since: dt.datetime,
-                  farm_ips: dict | None = None) -> Context:
+                  farm_ips: dict | None = None, fake_asns: dict | None = None) -> Context:
     versions = Counter(v for f in facts if f.answered_24h and (v := _version_key(f.version)))
     current = versions.most_common(1)[0][0] if versions else None
-    return Context(now, Counter(f.ip for f in facts), current, data_since, farm_ips or {})
+    return Context(now, Counter(f.ip for f in facts), current, data_since, farm_ips or {}, fake_asns or {})
 
 
 def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
@@ -232,6 +235,10 @@ def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
 
     if f.ip in ctx.farm_ips:
         add("on_farm_ip", f"Shares {f.ip} with a server farm of {ctx.farm_ips[f.ip]} mostly empty listings")
+
+    if f.asn is not None and f.asn in ctx.fake_asns:
+        add("on_fake_network", f"On network AS{f.asn} ({ctx.fake_asns[f.asn]}), which lists many servers "
+                               f"with almost no real players")
 
     answered_recently = f.last_answered is not None and f.last_answered > ctx.now - dt.timedelta(hours=24)
     if f.answered_24h == 0 and not answered_recently:
@@ -342,8 +349,9 @@ SELECT a.id, host(a.ip), a.query_port, a.steam_id, coalesce(a.current_name, ''),
        coalesce(d.checks, 0), coalesce(d.answered, 0), coalesce(d.inflated, 0), d.peak,
        coalesce(w.checks, 0), coalesce(w.answered, 0), coalesce(w.days, 0),
        coalesce(m.mods, '{}'), coalesce(d.steam_higher, 0),
-       coalesce(d.list_fake, 0), coalesce(d.list_confirmed, 0)
+       coalesce(d.list_fake, 0), coalesce(d.list_confirmed, 0), ii.asn
 FROM active a
+LEFT JOIN ip_info ii ON ii.ip = a.ip
 LEFT JOIN latest l ON l.server_id = a.id
 LEFT JOIN day d    ON d.server_id = a.id
 LEFT JOIN week w   ON w.server_id = a.id
@@ -357,13 +365,20 @@ def load_facts(conn, now: dt.datetime) -> list[ServerFacts]:
                                  "ratio": config.INFLATION_RATIO})
         return [ServerFacts(*row[:17], checks_7d=int(row[17]), answered_7d=int(row[18]),
                             days_7d=int(row[19]), mods=list(row[20]), steam_higher_24h=int(row[21]),
-                            list_fake_24h=int(row[22]), list_confirmed_24h=int(row[23]))
+                            list_fake_24h=int(row[22]), list_confirmed_24h=int(row[23]),
+                            asn=row[24])
                 for row in cur.fetchall()]
 
 
 def _farm_ips(conn, now: dt.datetime) -> dict:
     with conn.cursor() as cur:
         cur.execute("SELECT host(ip), listings FROM farms WHERE last_seen > %s - interval '26 hours'", (now,))
+        return dict(cur.fetchall())
+
+
+def _fake_asns(conn) -> dict:
+    with conn.cursor() as cur:
+        cur.execute("SELECT asn, as_name FROM fake_networks WHERE flagged")
         return dict(cur.fetchall())
 
 
@@ -381,7 +396,7 @@ def run(conn, now: dt.datetime | None = None) -> dict:
         return {"servers": 0}
     prints = {f.id: fingerprint(f) for f in facts}
     links = find_duplicates(facts, prints)
-    ctx = build_context(facts, now, _data_since(conn) or now, _farm_ips(conn, now))
+    ctx = build_context(facts, now, _data_since(conn) or now, _farm_ips(conn, now), _fake_asns(conn))
 
     rows = []
     buckets = Counter()

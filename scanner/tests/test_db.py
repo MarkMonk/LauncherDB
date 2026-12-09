@@ -350,3 +350,81 @@ def test_rejudge_applies_rule_changes(conn):
     with conn.cursor() as cur:
         cur.execute("SELECT list_verdict FROM player_checks")
         assert cur.fetchone()[0] == "confirmed"
+
+
+def test_network_level_fake_detection(conn, monkeypatch):
+    from launcherdb import a2s, analysis, config, networks, steam
+    from launcherdb.scan import Result, _write_results
+
+    def ls(ip, port, players, name):
+        return steam.ListedServer(ip, port, port - 1, None, name, "enoch", "1.30.1", players, 60, "")
+
+    def info(players, name):
+        return a2s.ServerInfo(name, "enoch", "dayz", "DayZ", 0, players, 60, 0, "d", "l", False, True, "1.30.1")
+
+    # network 1 (AS64501): 120 empty servers, but one of them has real players
+    # network 2 (AS64502): 120 servers, 30 with players (a real host)
+    # network 3 (AS64503): 50 empty servers (too small to judge)
+    fleet = []
+    for i in range(120):
+        fleet.append(("10.1.%d.%d" % (i // 100, i % 100), 64501, 7 if i == 0 else 0, f"Ghost {i}"))
+        fleet.append(("10.2.%d.%d" % (i // 100, i % 100), 64502, 5 if i < 30 else 0, f"Host {i}"))
+    fleet += [("10.3.0.%d" % i, 64503, 0, f"Small {i}") for i in range(50)]
+
+    with conn.cursor() as cur:
+        for ip, asn, _, _ in fleet:
+            cur.execute("INSERT INTO ip_info (ip, asn, as_name) VALUES (%s, %s, %s)", (ip, asn, f"Net {asn}"))
+    conn.commit()
+
+    base = dt.datetime.now(dt.timezone.utc).replace(microsecond=0) - dt.timedelta(hours=13)
+
+    def run_checks(n, start, fleet):
+        for k in range(n):
+            t = start + dt.timedelta(hours=2 * k)
+            _write_results(conn, [Result(ls(ip, 27016, p, name), info(p, name)) for ip, _, p, name in fleet],
+                           t, with_mods=False)
+
+    # too few checks: nothing flagged yet
+    run_checks(3, base, fleet)
+    assert networks.evaluate(conn)["networks_flagged"] == 0
+
+    run_checks(3, base + dt.timedelta(hours=6), fleet)
+    summary = networks.evaluate(conn)
+    assert summary["networks_flagged"] == 1 and summary["servers_excluded"] == 119
+
+    with conn.cursor() as cur:
+        cur.execute("""SELECT i.asn, count(*) FILTER (WHERE s.excluded = 'fake_network'),
+                              count(*) FILTER (WHERE s.excluded IS NULL)
+                       FROM servers s JOIN ip_info i ON i.ip = s.ip GROUP BY 1 ORDER BY 1""")
+        assert cur.fetchall() == [(64501, 119, 1), (64502, 0, 120), (64503, 0, 50)]
+        cur.execute("SELECT asn, servers, active_servers, flagged FROM fake_networks")
+        assert cur.fetchall() == [(64501, 120, 1, True)]
+
+    analysis.run(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT trust_reasons FROM servers WHERE ip = '10.1.0.0'")
+        assert "on_fake_network" in {r["code"] for r in cur.fetchone()[0]}
+
+    # a manual 'genuine' override is never hidden
+    with conn.cursor() as cur:
+        cur.execute("UPDATE servers SET override = 'genuine' WHERE ip = '10.1.0.5'")
+    conn.commit()
+    assert networks.evaluate(conn)["servers_restored"] == 1
+
+    # the network comes alive: 20 servers get players -> unflagged, everything restored
+    alive = [(ip, asn, 4 if asn == 64501 and int(ip.split(".")[-1]) < 20 and ip.startswith("10.1.0.") else p, n)
+             for ip, asn, p, n in fleet]
+    run_checks(1, base + dt.timedelta(hours=12, minutes=30), alive)
+    summary = networks.evaluate(conn)
+    assert summary["networks_flagged"] == 0 and summary["servers_restored"] == 118
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM servers WHERE excluded = 'fake_network'")
+        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT flagged FROM fake_networks WHERE asn = 64501")
+        assert cur.fetchone()[0] is False
+
+    # allowlisted networks are never flagged
+    monkeypatch.setattr(config, "NETWORK_ALLOWLIST", {64503})
+    monkeypatch.setattr(config, "NETWORK_MIN_SERVERS", 40)
+    networks.evaluate(conn)
+    assert 64503 not in networks.flagged_asns(conn)

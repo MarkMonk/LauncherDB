@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, playerlist, steam
+from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, networks, playerlist, steam
 
 log = logging.getLogger(__name__)
 GAME = "dayz"
@@ -133,6 +133,7 @@ def analyse(conn) -> None:
             n = db.mark_excluded(conn, config.EXCLUDE_NAME_SCRIPTS)
             if n:
                 log.info("Marked %d stored servers as excluded by name script", n)
+        networks.evaluate(conn)
         analysis.run(conn)
     except Exception:  # noqa: BLE001
         conn.rollback()

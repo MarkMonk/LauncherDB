@@ -90,6 +90,23 @@ stats. Japanese (kana) and Korean names are kept. A Japanese name written only i
 be told apart from Chinese, so it is left out too. The setting is `EXCLUDE_NAME_SCRIPTS` (default
 `han`; add `kana` or `hangul`, or set it empty to keep everything).
 
+### Fake networks
+
+Some operators spread fake listings thinly across many IPs, staying under the farm threshold.
+Looking at the whole network (ASN, from the hosting lookup) catches them. After every check,
+`networks.py` flags a network when, over the last 24 hours, it has at least
+`NETWORK_MIN_SERVERS` (100) listed servers and at most `NETWORK_MAX_ACTIVE_SHARE` (1%) of them had
+any real player. The window must hold at least `NETWORK_MIN_CHECKS` (6) checks, so one quiet
+night can't trigger it.
+
+- Empty servers on a flagged network are marked `excluded = 'fake_network'`: kept, but hidden
+  from analysis and stats.
+- Servers there that had real players stay visible, with trust reason `on_fake_network` (30).
+- `fake_networks` records each flagged network (servers, active servers, first/last flagged).
+- Everything is re-evaluated after every check, so a network that starts showing players is
+  unflagged and its servers come back.
+- `NETWORK_ALLOWLIST` (comma-separated ASNs) and a manual `genuine` override are never excluded.
+
 ### Duplicates and trust score (phase 2)
 
 After every full scan and light check, `analysis.py` recomputes this for every server listed in
@@ -106,6 +123,7 @@ the last day:
   | Code | Points | Meaning |
   | --- | --- | --- |
   | `on_farm_ip` | 40 | Shares an IP with a server farm |
+  | `on_fake_network` | 30 | On a network flagged for many listings and almost no real players |
   | `not_answering` | 40 | Steam lists it, but it didn't answer a direct query in 24 hours |
   | `fake_player_list` | 45 | Claims more players than Steam lists, and its player list disproves it |
   | `list_confirms_players` | 0 | Claims more than Steam lists, but its player list backs it (shown, not penalised) |

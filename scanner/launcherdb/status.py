@@ -62,6 +62,15 @@ def _hosting(cur) -> dict:
         SELECT coalesce(country, '?') AS country, count(*) AS servers, coalesce(sum(players), 0) AS players
         FROM real GROUP BY 1 ORDER BY 2 DESC LIMIT 15
     """)
+    h["fake_networks"] = _rows(cur, """
+        SELECT 'AS' || asn AS asn, as_name, servers, active_servers, players_peak_sum, first_flagged
+        FROM fake_networks WHERE flagged ORDER BY servers DESC LIMIT 25
+    """)
+    h["fake_network_totals"] = _rows(cur, """
+        SELECT count(*) AS networks, coalesce(sum(servers), 0) AS servers,
+               (SELECT count(*) FROM servers WHERE excluded = 'fake_network') AS servers_hidden
+        FROM fake_networks WHERE flagged
+    """)[0]
     h["farm_networks"] = _rows(cur, """
         SELECT coalesce(i.provider, i.as_name, 'not looked up') AS network, count(*) AS farm_ips,
                sum(f.listings) AS listings
