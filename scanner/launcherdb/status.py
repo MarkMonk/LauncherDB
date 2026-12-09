@@ -77,6 +77,7 @@ def _hosting(cur) -> dict:
             JOIN ip_info i ON i.ip = s.ip JOIN ip_blocks b ON b.handle = i.block_handle
         )
         SELECT coalesce(org_name, netname) AS block_holder, max(netname) AS netname,
+               max(org_name) AS registered_org,
                max(as_name) AS inside_network, max(provider) AS provider_now,
                count(*) AS servers, coalesce(sum(players), 0) AS players, count(DISTINCT cidr) AS blocks
         FROM rb

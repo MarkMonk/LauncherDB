@@ -47,3 +47,14 @@ def test_block_holder_names_a_reseller_inside_a_datacentre():
         == ("Pingperfect", "game_host")
     assert hosting.provider_for(None, "ovh.net", "OVH SAS", "Some Unknown Ltd", None, None) \
         == ("OVHcloud", "datacentre")
+
+
+def test_maintainer_handles_are_not_used_as_holder_names():
+    for h in ("MNT-NETART", "IP-RIPE", "HOS-GUN", "netutils-mnt", "POWER-SERVERS-ROLE-ORG", "lir-uk-pebblehost-1-MNT"):
+        assert rdap.looks_like_handle(h), h
+    for n in ("GameHost LLC", "Dedicated Gaming Pty Ltd", "OVH GmbH", "DeinServerHost", "Rage4 Networks Limited"):
+        assert not rdap.looks_like_handle(n), n
+    obj = dict(RIPE_LIKE, entities=[{"roles": ["registrant"], "vcardArray": ["vcard", [["fn", {}, "text", "MNT-NETART"]]]}],
+               name="ARKCORE")
+    b = rdap.parse(obj, "r")
+    assert b["org_name"] is None and b["netname"] == "ARKCORE"

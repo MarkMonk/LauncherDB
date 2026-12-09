@@ -16,6 +16,7 @@ import asyncio
 import datetime as dt
 import ipaddress
 import logging
+import re
 
 import httpx
 
@@ -44,6 +45,14 @@ def _walk_entities(entities):
         if isinstance(e, dict):
             yield e
             yield from _walk_entities(e.get("entities"))
+
+
+_HANDLE_LIKE = re.compile(r"(^|[-_])(mnt|role|org)([-_]|$)|^ip-ripe$|^lir-|-mnt$|^mnt-", re.I)
+
+
+def looks_like_handle(name: str | None) -> bool:
+    """RIPE often names a maintainer object (e.g. 'MNT-NETART', 'IP-RIPE') instead of a company."""
+    return bool(name) and (_HANDLE_LIKE.search(name) is not None or (" " not in name and name.isupper() and "-" in name))
 
 
 def _holder(obj: dict) -> str | None:
@@ -100,7 +109,7 @@ def parse(obj: dict, registry: str) -> dict | None:
         "end_ip": end,
         "cidr": _cidr(obj),
         "netname": obj.get("name"),
-        "org_name": _holder(obj),
+        "org_name": (None if looks_like_handle(_holder(obj)) else _holder(obj)),
         "descr": _descr(obj),
         "country": obj.get("country"),
         "parent_handle": obj.get("parentHandle"),
@@ -265,8 +274,10 @@ async def enrich(conn, client: httpx.AsyncClient, ips: set[str]) -> dict:
             await asyncio.sleep(config.RDAP_DELAY)
         async with lock:
             if status == 429:
+                if base not in blocked:
+                    log.warning("RDAP: %s is rate-limiting; skipping it for the rest of this run", base)
                 blocked.add(base)
-                log.warning("RDAP: %s is rate-limiting; skipping it for the rest of this run", base)
+                out["skipped_rate_limited"] += 1
                 return
             block = parse(obj, base) if obj else None
             if block:
@@ -280,3 +291,13 @@ async def enrich(conn, client: httpx.AsyncClient, ips: set[str]) -> dict:
     await asyncio.gather(*(one(ip) for ip in rest))
     log.info("RDAP block lookups: %s", out)
     return out
+
+
+def clean_holders(conn) -> int:
+    """Clear stored holder names that are really maintainer handles (after a parser change)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT handle, org_name FROM ip_blocks WHERE org_name IS NOT NULL")
+        bad = [(h,) for h, name in cur.fetchall() if looks_like_handle(name)]
+        cur.executemany("UPDATE ip_blocks SET org_name = NULL WHERE handle = %s", bad)
+    conn.commit()
+    return len(bad)

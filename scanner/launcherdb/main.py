@@ -69,7 +69,8 @@ def serve() -> None:
     n = db.close_interrupted_runs(conn)
     if n:
         log.info("Marked %d unfinished scan run(s) as interrupted", n)
-    from . import hosting, playerlist
+    from . import hosting, playerlist, rdap
+    rdap.clean_holders(conn)  # apply parser fixes to stored blocks
     hosting.remap(conn)  # apply provider-table changes to stored lookups
     n = playerlist.rejudge(conn)  # apply player-list rule changes to recent checks
     if n:
