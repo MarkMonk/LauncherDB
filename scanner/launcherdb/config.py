@@ -44,6 +44,13 @@ RUN_FULL_SCAN_ON_START = os.environ.get("RUN_FULL_SCAN_ON_START", "1") == "1"
 # han (Chinese characters), kana (Japanese), hangul (Korean); empty keeps everything.
 EXCLUDE_NAME_SCRIPTS = {x.strip() for x in os.environ.get("EXCLUDE_NAME_SCRIPTS", "han").split(",") if x.strip()}
 
+# Hosting lookup (IPinfo Lite + reverse DNS). Empty token = skipped.
+IPINFO_TOKEN = os.environ.get("IPINFO_TOKEN", "").strip()
+IPINFO_REFRESH_DAYS = _int("IPINFO_REFRESH_DAYS", 30)
+IPINFO_CONCURRENCY = _int("IPINFO_CONCURRENCY", 10)
+IPINFO_MAX_PER_RUN = _int("IPINFO_MAX_PER_RUN", 20000)
+PTR_TIMEOUT = _float("PTR_TIMEOUT", 3.0)
+
 # Server farms: IPs with at least this many listings, nearly all empty.
 FARM_MIN_LISTINGS = _int("FARM_MIN_LISTINGS", 50)
 FARM_EMPTY_SHARE = _float("FARM_EMPTY_SHARE", 0.95)

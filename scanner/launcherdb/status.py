@@ -30,6 +30,48 @@ def _jsonable(v):
     return str(v)                # never hand an unknown object back to json (it reports a loop)
 
 
+def _hosting(cur) -> dict:
+    """Servers per hosting provider / network / country (real, non-excluded, last 24h)."""
+    h = {}
+    base = """
+        WITH t AS (SELECT max(checked_at) AS t FROM player_checks),
+        real AS (
+            SELECT s.id, i.provider, i.provider_kind, i.as_name, i.country,
+                   CASE WHEN c.list_verdict = 'confirmed' THEN c.a2s_players
+                        ELSE LEAST(coalesce(c.a2s_players, c.steam_players),
+                                   coalesce(c.steam_players, c.a2s_players)) END AS players
+            FROM servers s
+            LEFT JOIN ip_info i ON i.ip = s.ip
+            LEFT JOIN player_checks c ON c.server_id = s.id AND c.checked_at = (SELECT t FROM t)
+            WHERE s.excluded IS NULL AND s.last_seen > now() - interval '24 hours'
+        )
+    """
+    h["coverage"] = _rows(cur, base + """
+        SELECT count(*) AS servers, count(as_name) AS looked_up, count(provider) AS provider_known FROM real
+    """)[0]
+    h["providers"] = _rows(cur, base + """
+        SELECT coalesce(provider, 'Other: ' || coalesce(as_name, 'not looked up')) AS provider,
+               max(provider_kind) AS kind, count(*) AS servers, coalesce(sum(players), 0) AS players
+        FROM real GROUP BY 1 ORDER BY 3 DESC LIMIT 25
+    """)
+    h["unmapped_networks"] = _rows(cur, base + """
+        SELECT as_name, count(*) AS servers FROM real
+        WHERE provider IS NULL AND as_name IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 25
+    """)
+    h["countries"] = _rows(cur, base + """
+        SELECT coalesce(country, '?') AS country, count(*) AS servers, coalesce(sum(players), 0) AS players
+        FROM real GROUP BY 1 ORDER BY 2 DESC LIMIT 15
+    """)
+    h["farm_networks"] = _rows(cur, """
+        SELECT coalesce(i.provider, i.as_name, 'not looked up') AS network, count(*) AS farm_ips,
+               sum(f.listings) AS listings
+        FROM farms f LEFT JOIN ip_info i ON i.ip = f.ip
+        WHERE f.last_seen > now() - interval '24 hours'
+        GROUP BY 1 ORDER BY 3 DESC LIMIT 15
+    """)
+    return h
+
+
 def _diagnostics(cur) -> dict:
     """Examples behind the trust flags, for checking the rules against real servers."""
     d = {}
@@ -242,6 +284,7 @@ def collect() -> dict:
                 FROM servers WHERE last_seen > now() - interval '24 hours'
             """)[0]
             diag = _diagnostics(cur)
+            hosts = _hosting(cur)
     finally:
         conn.close()
 
@@ -249,7 +292,7 @@ def collect() -> dict:
         "generated_at": dt.datetime.now(dt.timezone.utc),
         "totals": totals, "latest_check": latest, "runs": runs, "days": days,
         "top_mods": top_mods, "maps": maps, "perspective": persp, "kinds": kinds, "trust": trust,
-        "farms": farm_totals, "diagnostics": diag, "real_server_name_scripts": names,
+        "farms": farm_totals, "hosting": hosts, "diagnostics": diag, "real_server_name_scripts": names,
     }
     return json.loads(json.dumps(data, default=_jsonable))
 

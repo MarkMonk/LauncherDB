@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, maps, playerlist, steam
+from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, playerlist, steam
 
 log = logging.getLogger(__name__)
 GAME = "dayz"
@@ -111,6 +111,18 @@ async def _dzsa_pass(client: httpx.AsyncClient, results: list[Result]) -> int:
     return used
 
 
+async def _hosting(conn, client, results: list[Result], farm_map) -> None:
+    """Hosting lookup for new IPs. Never fails the scan."""
+    try:
+        ips = {r.listed.ip for r in results} | set(farm_map)
+        n = await hosting.enrich(conn, client, ips)
+        if n:
+            log.info("Stored hosting details for %d IPs", n)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Hosting lookup failed")
+
+
 def analyse(conn) -> None:
     """Phase 2 after a scan (and at start-up). A failure here must never fail the scan itself."""
     try:
@@ -208,6 +220,7 @@ async def full_scan() -> None:
             dzsa_used = await _dzsa_pass(client, results)
             _write_results(conn, results, now, with_mods=True)
             _save_farms(conn, farm_map, samples, now)
+            await _hosting(conn, client, results, farm_map)
 
             ids = db.mods_needing_details(conn)
             log.info("Fetching Workshop details for %d mods", len(ids))
@@ -263,6 +276,7 @@ async def light_check() -> None:
             answered = sum(1 for r in results if r.info)
             _write_results(conn, results, now, with_mods=False)
             _save_farms(conn, farm_map, samples, now)
+            await _hosting(conn, client, results, farm_map)
             farm_listings = sum(f.count for f in farm_map.values())
             db.save_daily_stats(conn, now.date(), farm_ips=len(farm_map), farm_listings=farm_listings,
                                 excluded_listings=n_excluded)

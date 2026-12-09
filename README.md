@@ -35,6 +35,18 @@ map, the scanner guesses it from the server name.
 Steam server list plus one `A2S_INFO` per server. Records Steam's and the server's own player
 counts side by side, which phase 2 uses to spot fake servers.
 
+### Hosting providers
+
+With `IPINFO_TOKEN` set (a free IPinfo Lite token), each new server or farm IP is looked up
+once (cached in `ip_info`, refreshed every 30 days). The lookup records the network owner (ASN,
+name, domain), country and reverse DNS name. `hosting.PROVIDERS` turns those into a provider
+name, checking the reverse DNS name first, so a game host that rents datacentre space is still
+named. Unknown networks are listed in the status summary (`hosting.unmapped_networks`) so the
+table can be extended. The table is re-applied to stored lookups at every start.
+
+**Attribution:** IPinfo Lite data is CC BY-SA 4.0. Any public page or API response that shows
+it must credit IPinfo (for example "IP data by IPinfo", linking to ipinfo.io).
+
 ### Server farms
 
 Steam lists over 200,000 DayZ servers, but most sit on a few hundred IPs that each publish up to

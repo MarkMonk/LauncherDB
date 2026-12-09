@@ -204,3 +204,17 @@ ALTER TABLE player_checks ADD COLUMN IF NOT EXISTS list_named     SMALLINT;  -- 
 ALTER TABLE player_checks ADD COLUMN IF NOT EXISTS list_zero_time SMALLINT;  -- connected under 1 second
 ALTER TABLE player_checks ADD COLUMN IF NOT EXISTS list_same_time SMALLINT;  -- largest same-minute group
 ALTER TABLE player_checks ADD COLUMN IF NOT EXISTS list_verdict   TEXT;      -- confirmed / fake / NULL
+
+-- Who hosts each IP (see hosting.py). Network data: IPinfo Lite, CC BY-SA 4.0 (credit IPinfo).
+CREATE TABLE IF NOT EXISTS ip_info (
+    ip             INET        PRIMARY KEY,
+    asn            INTEGER,
+    as_name        TEXT,
+    as_domain      TEXT,
+    country        TEXT,        -- two-letter code
+    ptr            TEXT,        -- reverse DNS name
+    provider       TEXT,        -- e.g. 'Nitrado', 'OVHcloud'; NULL = not in the provider table
+    provider_kind  TEXT,        -- game_host / datacentre
+    looked_up_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ip_info_provider_idx ON ip_info (provider);

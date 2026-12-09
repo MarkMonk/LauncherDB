@@ -296,3 +296,40 @@ async def test_light_check_settles_inflated_counts_with_player_lists(conn, monke
         assert cur.fetchall() == [("1.1.1.1", "confirmed", 56, 58, 100),
                                   ("2.2.2.2", "fake", 0, 0, 100 - 45),
                                   ("3.3.3.3", None, None, 10, 100)]
+
+
+@pytest.mark.asyncio
+async def test_hosting_lookup_caches_and_feeds_status(conn, monkeypatch):
+    from launcherdb import config, hosting, status, steam
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "IPINFO_TOKEN", "test-token")
+    calls = []
+
+    async def fake_ipinfo(client, ip):
+        calls.append(ip)
+        return {"1.1.1.1": {"asn": "AS16276", "as_name": "OVH SAS", "as_domain": "ovh.net", "country_code": "FR"},
+                "2.2.2.2": {"asn": "AS64500", "as_name": "Tiny Net", "as_domain": "tiny.example", "country_code": "DE"}}[ip]
+
+    async def fake_ptr(ip):
+        return "game7.hosthavoc.com" if ip == "2.2.2.2" else None
+
+    monkeypatch.setattr(hosting, "_ipinfo", fake_ipinfo)
+    monkeypatch.setattr(hosting, "_ptr", fake_ptr)
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    listed = [steam.ListedServer(ip, 27016, 2302, None, f"S {ip}", "enoch", "1.28.1", 3, 60, "")
+              for ip in ("1.1.1.1", "2.2.2.2")]
+    _write_results(conn, [Result(s) for s in listed], now, with_mods=False)
+
+    assert await hosting.enrich(conn, None, {"1.1.1.1", "2.2.2.2"}) == 2
+    assert await hosting.enrich(conn, None, {"1.1.1.1", "2.2.2.2"}) == 0     # cached
+    assert sorted(calls) == ["1.1.1.1", "2.2.2.2"]
+    with conn.cursor() as cur:
+        cur.execute("SELECT host(ip), asn, provider, provider_kind, country FROM ip_info ORDER BY ip")
+        assert cur.fetchall() == [("1.1.1.1", 16276, "OVHcloud", "datacentre", "FR"),
+                                  ("2.2.2.2", 64500, "Host Havoc", "game_host", "DE")]
+    h = status.collect()["hosting"]
+    assert h["coverage"] == {"servers": 2, "looked_up": 2, "provider_known": 2}
+    assert {p["provider"] for p in h["providers"]} == {"OVHcloud", "Host Havoc"}
+
+    monkeypatch.setattr(config, "IPINFO_TOKEN", "")
+    assert await hosting.enrich(conn, None, {"9.9.9.9"}) == 0                 # no token: skipped

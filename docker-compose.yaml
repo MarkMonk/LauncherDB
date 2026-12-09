@@ -33,6 +33,7 @@ services:
     environment:
       DATABASE_URL: postgresql://launcherdb:${POSTGRES_PASSWORD}@postgres:5432/launcherdb
       STEAM_API_KEY: ${STEAM_API_KEY:?set STEAM_API_KEY}
+      IPINFO_TOKEN: ${IPINFO_TOKEN:-}
       QUERY_RATE: ${QUERY_RATE:-25}
       FULL_SCAN_CRON: ${FULL_SCAN_CRON:-7 4 * * *}
       LIGHT_CHECK_CRON: ${LIGHT_CHECK_CRON:-37 */2 * * *}
