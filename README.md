@@ -44,6 +44,18 @@ name, checking the reverse DNS name first, so a game host that rents datacentre 
 named. Unknown networks are listed in the status summary (`hosting.unmapped_networks`) so the
 table can be extended. The table is re-applied to stored lookups at every start.
 
+**Registered blocks (RDAP).** IP addresses are handed out in consecutive blocks, and the
+regional registries (RIPE, ARIN, APNIC, LACNIC, AFRINIC) publish who holds each one. When a
+datacentre leases a block to a customer, that customer often has its own sub-record. After each
+scan, `rdap.py` looks up the block for IPs that don't have one yet (the registry comes from
+IANA's bootstrap file). Results are cached per block in `ip_blocks` (60 days), so one lookup
+covers every IP in the block. Lookups are capped at `RDAP_MAX_PER_RUN` (1,500) with low
+concurrency, and a registry that rate-limits is skipped until the next run. The provider table
+checks the block holder, netname and description right after reverse DNS, which names game hosts
+renting space inside big datacentres. The status summary lists `reseller_candidates` (block
+holders that differ from the network owner) and `port_steps` (the game-port spacing each host
+uses). Set `RDAP_ENABLED=0` to turn this off.
+
 **Attribution:** IPinfo Lite data is CC BY-SA 4.0. Any public page or API response that shows
 it must credit IPinfo (for example "IP data by IPinfo", linking to ipinfo.io).
 

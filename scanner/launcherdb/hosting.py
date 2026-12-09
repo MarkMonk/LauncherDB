@@ -63,9 +63,12 @@ PROVIDERS = [
 _RULES = [(re.compile(p, re.I), name, kind) for p, name, kind in PROVIDERS]
 
 
-def provider_for(ptr: str | None, as_domain: str | None, as_name: str | None) -> tuple[str | None, str | None]:
-    """(provider, kind) from the reverse DNS name, then the network domain, then its name."""
-    for text in (ptr, as_domain, as_name):
+def provider_for(ptr: str | None, as_domain: str | None, as_name: str | None,
+                 block_org: str | None = None, block_netname: str | None = None,
+                 block_descr: str | None = None) -> tuple[str | None, str | None]:
+    """(provider, kind), checking the most specific source first: reverse DNS name, then the
+    registered block (holder, netname, description), then the network domain and name."""
+    for text in (ptr, block_org, block_netname, block_descr, as_domain, as_name):
         if not text:
             continue
         for rx, name, kind in _RULES:
@@ -154,10 +157,12 @@ async def enrich(conn, client: httpx.AsyncClient, ips: set[str]) -> int:
 def remap(conn) -> int:
     """Re-apply the provider table to stored lookups (after PROVIDERS changes)."""
     with conn.cursor() as cur:
-        cur.execute("SELECT host(ip), ptr, as_domain, as_name, provider, provider_kind FROM ip_info")
+        cur.execute("""SELECT host(i.ip), i.ptr, i.as_domain, i.as_name, i.provider, i.provider_kind,
+                              b.org_name, b.netname, b.descr
+                       FROM ip_info i LEFT JOIN ip_blocks b ON b.handle = i.block_handle""")
         changes = []
-        for ip, ptr, dom, name, old_p, old_k in cur.fetchall():
-            p, k = provider_for(ptr, dom, name)
+        for ip, ptr, dom, name, old_p, old_k, b_org, b_net, b_descr in cur.fetchall():
+            p, k = provider_for(ptr, dom, name, b_org, b_net, b_descr)
             if (p, k) != (old_p, old_k):
                 changes.append((p, k, ip))
         cur.executemany("UPDATE ip_info SET provider = %s, provider_kind = %s WHERE ip = %s::inet", changes)

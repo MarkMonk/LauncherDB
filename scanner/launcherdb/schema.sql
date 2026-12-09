@@ -230,3 +230,21 @@ CREATE TABLE IF NOT EXISTS fake_networks (
     last_flagged      TIMESTAMPTZ NOT NULL,
     flagged           BOOLEAN     NOT NULL   -- currently flagged
 );
+
+-- Registered address blocks (RDAP), one row per block (see rdap.py).
+CREATE TABLE IF NOT EXISTS ip_blocks (
+    handle         TEXT        PRIMARY KEY,
+    registry       TEXT,           -- RDAP base URL of the registry
+    start_ip       INET        NOT NULL,
+    end_ip         INET        NOT NULL,
+    cidr           TEXT,
+    netname        TEXT,
+    org_name       TEXT,           -- registered holder of the block
+    descr          TEXT,
+    country        TEXT,
+    parent_handle  TEXT,
+    looked_up_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ip_blocks_range_idx ON ip_blocks (start_ip, end_ip);
+ALTER TABLE ip_info ADD COLUMN IF NOT EXISTS block_handle       TEXT;
+ALTER TABLE ip_info ADD COLUMN IF NOT EXISTS block_looked_up_at TIMESTAMPTZ;

@@ -51,6 +51,13 @@ IPINFO_CONCURRENCY = _int("IPINFO_CONCURRENCY", 10)
 IPINFO_MAX_PER_RUN = _int("IPINFO_MAX_PER_RUN", 20000)
 PTR_TIMEOUT = _float("PTR_TIMEOUT", 3.0)
 
+# Registered address blocks via RDAP (see rdap.py).
+RDAP_ENABLED = os.environ.get("RDAP_ENABLED", "1").strip() not in ("0", "false", "no", "")
+RDAP_CONCURRENCY = _int("RDAP_CONCURRENCY", 3)
+RDAP_MAX_PER_RUN = _int("RDAP_MAX_PER_RUN", 1500)
+RDAP_REFRESH_DAYS = _int("RDAP_REFRESH_DAYS", 60)
+RDAP_DELAY = _float("RDAP_DELAY", 0.3)
+
 # Network-level fake detection (see networks.py).
 NETWORK_MIN_SERVERS = _int("NETWORK_MIN_SERVERS", 100)
 NETWORK_MAX_ACTIVE_SHARE = _float("NETWORK_MAX_ACTIVE_SHARE", 0.01)

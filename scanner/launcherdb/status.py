@@ -62,6 +62,43 @@ def _hosting(cur) -> dict:
         SELECT coalesce(country, '?') AS country, count(*) AS servers, coalesce(sum(players), 0) AS players
         FROM real GROUP BY 1 ORDER BY 2 DESC LIMIT 15
     """)
+    h["block_coverage"] = _rows(cur, """
+        SELECT count(*) AS ips, count(block_handle) AS with_block,
+               count(*) FILTER (WHERE block_looked_up_at IS NOT NULL AND block_handle IS NULL) AS no_record,
+               (SELECT count(*) FROM ip_blocks) AS blocks_cached
+        FROM ip_info
+    """)[0]
+    # Blocks whose registered holder differs from the network owner: likely resellers / game
+    # hosts inside a bigger network. Candidates for the provider table.
+    h["reseller_candidates"] = _rows(cur, base + """,
+        rb AS (
+            SELECT r.id, r.players, b.org_name, b.netname, b.cidr, i.as_name, i.provider
+            FROM real r JOIN servers s ON s.id = r.id
+            JOIN ip_info i ON i.ip = s.ip JOIN ip_blocks b ON b.handle = i.block_handle
+        )
+        SELECT coalesce(org_name, netname) AS block_holder, max(netname) AS netname,
+               max(as_name) AS inside_network, max(provider) AS provider_now,
+               count(*) AS servers, coalesce(sum(players), 0) AS players, count(DISTINCT cidr) AS blocks
+        FROM rb
+        WHERE coalesce(org_name, netname) IS NOT NULL
+          AND lower(coalesce(org_name, netname)) <> lower(coalesce(as_name, ''))
+        GROUP BY 1 ORDER BY 6 DESC, 5 DESC LIMIT 30
+    """)
+    # Game-port spacing per IP (hosts hand out ports in fixed steps), grouped by provider.
+    h["port_steps"] = _rows(cur, """
+        WITH p AS (
+            SELECT s.ip, s.game_port - lag(s.game_port) OVER (PARTITION BY s.ip ORDER BY s.game_port) AS step
+            FROM servers s
+            WHERE s.excluded IS NULL AND s.last_seen > now() - interval '24 hours' AND s.game_port IS NOT NULL
+        ),
+        ipstep AS (
+            SELECT ip, mode() WITHIN GROUP (ORDER BY step) AS step, count(*) + 1 AS servers
+            FROM p WHERE step > 0 GROUP BY ip HAVING count(*) >= 2
+        )
+        SELECT coalesce(i.provider, i.as_name, '?') AS provider, x.step, count(*) AS ips, sum(x.servers) AS servers
+        FROM ipstep x LEFT JOIN ip_info i ON i.ip = x.ip
+        GROUP BY 1, 2 ORDER BY 4 DESC LIMIT 25
+    """)
     h["fake_networks"] = _rows(cur, """
         SELECT 'AS' || asn AS asn, as_name, servers, active_servers, players_peak_sum, first_flagged
         FROM fake_networks WHERE flagged ORDER BY servers DESC LIMIT 25

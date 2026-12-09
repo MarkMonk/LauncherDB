@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, networks, playerlist, steam
+from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, networks, playerlist, rdap, steam
 
 log = logging.getLogger(__name__)
 GAME = "dayz"
@@ -118,6 +118,9 @@ async def _hosting(conn, client, results: list[Result], farm_map) -> None:
         n = await hosting.enrich(conn, client, ips)
         if n:
             log.info("Stored hosting details for %d IPs", n)
+        r = await rdap.enrich(conn, client, ips)
+        if n or r["looked_up"] or r["from_cache"]:
+            hosting.remap(conn)   # block holders can name the provider
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Hosting lookup failed")

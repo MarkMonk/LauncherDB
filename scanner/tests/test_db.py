@@ -428,3 +428,58 @@ def test_network_level_fake_detection(conn, monkeypatch):
     monkeypatch.setattr(config, "NETWORK_MIN_SERVERS", 40)
     networks.evaluate(conn)
     assert 64503 not in networks.flagged_asns(conn)
+
+
+@pytest.mark.asyncio
+async def test_rdap_lookup_caches_whole_blocks(conn, monkeypatch):
+    from launcherdb import config, hosting, rdap, status, steam
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "RDAP_DELAY", 0)
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    ips = ["185.125.216.10", "185.125.216.11", "185.125.216.12", "64.188.98.203", "77.77.77.77"]
+    _write_results(conn, [Result(steam.ListedServer(ip, 27016, 2302, None, f"S{ip}", "enoch", "1.30.1", 2, 60, ""))
+                          for ip in ips], now, with_mods=False)
+    with conn.cursor() as cur:
+        for ip in ips:
+            cur.execute("INSERT INTO ip_info (ip, asn, as_name, as_domain) VALUES (%s, 16276, 'OVH SAS', 'ovh.net')", (ip,))
+    conn.commit()
+
+    async def fake_bootstrap(client):
+        return rdap.bootstrap_table({"services": [[["185.0.0.0/8"], ["https://ripe/"]],
+                                                  [["64.0.0.0/8"], ["https://arin/"]],
+                                                  [["77.0.0.0/8"], ["https://slow/"]]]})
+    calls = []
+
+    async def fake_fetch(client, base, ip):
+        calls.append(ip)
+        if base == "https://slow/":
+            return 429, None
+        if ip.startswith("185."):
+            return 200, {"handle": "B1", "startAddress": "185.125.216.0", "endAddress": "185.125.216.255",
+                         "name": "GH-NET", "entities": [{"roles": ["registrant"],
+                         "vcardArray": ["vcard", [["fn", {}, "text", "Pingperfect Ltd"]]]}]}
+        return 404, None
+
+    monkeypatch.setattr(rdap, "_load_bootstrap", fake_bootstrap)
+    monkeypatch.setattr(rdap, "_fetch", fake_fetch)
+    monkeypatch.setattr(config, "RDAP_CONCURRENCY", 1)
+
+    out = await rdap.enrich(conn, None, set(ips))
+    assert out["looked_up"] == 1 and out["from_cache"] == 2 and out["not_found"] == 1
+    assert sum(1 for c in calls if c.startswith("185.")) == 1        # one lookup for the whole block
+    hosting.remap(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT host(ip), block_handle, provider FROM ip_info ORDER BY ip")
+        rows = cur.fetchall()
+    assert rows[0][0] == "64.188.98.203" and rows[0][1] is None and rows[0][2] == "OVHcloud"
+    assert rows[1][0] == "77.77.77.77" and rows[1][1] is None          # rate-limited: try again later
+    assert all(r[1] == "B1" and r[2] == "Pingperfect" for r in rows[2:5])
+
+    # second run: nothing new except the rate-limited one
+    calls.clear()
+    out = await rdap.enrich(conn, None, set(ips))
+    assert calls == ["77.77.77.77"]
+
+    h = status.collect()["hosting"]
+    assert h["block_coverage"]["blocks_cached"] == 1
+    assert h["reseller_candidates"][0]["block_holder"] == "Pingperfect Ltd"
