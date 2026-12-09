@@ -46,7 +46,7 @@ class ServerInfo:
     steam_id: int | None = None
     keywords: str = ""
     game_id: int | None = None
-    rtt_ms: int | None = None   # reply time of the final request (after any challenge), from the scanner
+    rtt_ms: int | None = None   # reply time of the first request, from the scanner (see _query)
 
 
 @dataclass
@@ -208,21 +208,31 @@ async def _recv_payload(proto: _Protocol, timeout: float) -> bytes:
 
 
 async def _query(host: str, port: int, build_request, timeout: float) -> tuple[bytes, float]:
-    """Returns the reply payload and the seconds the final request took to answer."""
+    """Returns the reply payload and the seconds the first request took to answer.
+
+    The first round trip is timed, not the last: DayZ answers queries on its server tick
+    (about 50 ms), and a request sent straight after a challenge reply lands just after a
+    tick, so its time is set by the tick, not the network (measured: medians of exactly
+    49 / 99 / 149 ms by country). The first request arrives at a random point in the tick,
+    so it reads network time plus 0-50 ms; the lowest reading of the day is close to the
+    network time alone."""
     loop = asyncio.get_running_loop()
     transport, proto = await loop.create_datagram_endpoint(
         _Protocol, remote_addr=(host, port)
     )
     try:
         challenge = None
+        first = None
         for _ in range(3):  # initial request + up to two challenge rounds
             sent = loop.time()
             transport.sendto(build_request(challenge))
             payload = await _recv_payload(proto, timeout)
+            if first is None:
+                first = loop.time() - sent
             if payload[:1] == bytes([CHALLENGE_RESPONSE]) and len(payload) >= 5:
                 challenge = payload[1:5]
                 continue
-            return payload, loop.time() - sent
+            return payload, first
         raise A2SError("challenge loop")
     finally:
         transport.close()

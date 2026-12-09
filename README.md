@@ -167,8 +167,10 @@ the last day:
   data comes in. A missed check between two answered ones is kept as `kind = 'offline'`, but
   isn't used for schedules (packet loss looks the same).
 - **Reply time** (`player_checks.rtt_ms`, daily min / max / sum in `server_snapshots`). Time
-  for the server to answer `A2S_INFO`, measured from the VPS. It is not a player's ping; it
-  shows servers that lag or struggle when busy.
+  for the server to answer the first `A2S_INFO` request, measured from the VPS. DayZ answers
+  on its server tick (about 50 ms), so one reading is network time plus 0–50 ms; the day's
+  lowest reading (`rtt_ms_min`) is close to the network time from the VPS, and a high
+  average against that minimum points at a server that lags. It is not a player's ping.
 - **From server names** (`servers.discord`, `wipe_date`, `fresh_wipe_since`, history in
   `server_wipes`). Discord invites (`discord.gg/…`, `discord.com/invite/…`, `dsc.gg/…`):
   servers sharing one are usually the same community. Wipe dates next to a wipe word
