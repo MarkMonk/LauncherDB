@@ -31,3 +31,10 @@ def test_names_found_in_registry_blocks():
     assert pf(None, None, "ITP-Solutions", "DeinServerHost", "DE-DeinServerHost", None) == ("DeinServerHost", "game_host")
     assert pf(None, None, "YORKHOST SAS", None, "Unesty", None) == ("Unesty", "datacentre")
     assert pf(None, None, "Suvorov", None, "ARKCORE", None) == ("ARKCORE", "datacentre")
+
+
+def test_names_with_spaces_match():
+    assert hosting.provider_for(None, None, "Serverside.com", "Host Havoc", "SERVERSIDE-DALLAS", None) \
+        == ("Host Havoc", "game_host")
+    assert hosting.provider_for(None, None, "Survival Servers LLC", None, None, None)[0] == "Survival Servers"
+    assert hosting.provider_for("x.hosthavoc.com", None, None)[0] == "Host Havoc"
