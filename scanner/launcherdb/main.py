@@ -47,21 +47,24 @@ def _imports() -> None:
     from . import battlemetrics, workshop_history
 
     async def go(conn):
-        async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
-            w = b = None
+        # The two sites are independent and both slow (Steam's back-off waits minutes), so they
+        # run side by side, each with its own database connection.
+        async def one(name, fn):
+            c = db.connect()
             try:
-                w = await workshop_history.backfill(conn, client)
-                log.info("Workshop change notes: %s", w)
+                async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
+                    r = await fn(c, client)
+                log.info("%s: %s", name, r)
+                return r
             except Exception:  # noqa: BLE001
-                conn.rollback()
-                log.exception("Workshop change-note import failed")
-            try:
-                b = await battlemetrics.backfill(conn, client)
-                log.info("BattleMetrics history: %s", b)
-            except Exception:  # noqa: BLE001
-                conn.rollback()
-                log.exception("BattleMetrics import failed")
-            return w, b
+                c.rollback()
+                log.exception("%s import failed", name)
+                return None
+            finally:
+                c.close()
+
+        return await asyncio.gather(one("Workshop change notes", workshop_history.backfill),
+                                    one("BattleMetrics history", battlemetrics.backfill))
 
     try:
         conn = db.connect()
