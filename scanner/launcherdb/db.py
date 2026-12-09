@@ -43,14 +43,19 @@ def finish_run(conn: psycopg.Connection, run_id: int, error: str | None = None, 
 
 
 def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id, name, map_, version,
-                  now: dt.datetime, answered: bool, map_name=None, is_official=None, tags=None) -> int:
+                  now: dt.datetime, answered: bool, map_name=None, is_official=None, tags=None,
+                  name_info=None) -> int:
+    """`name_info` is a names.NameInfo parsed from the current name (Discord invite, wipe)."""
+    ni = name_info
     cur.execute(
         """
         INSERT INTO servers (game, ip, query_port, game_port, steam_id, current_name, map, version,
-                             first_seen, last_seen, last_answered, map_name, is_official, tags)
+                             first_seen, last_seen, last_answered, map_name, is_official, tags,
+                             discord, wipe_date, fresh_wipe_since)
         VALUES (%(game)s, %(ip)s, %(qp)s, %(gp)s, %(sid)s, %(name)s, %(map)s, %(ver)s,
                 %(now)s, %(now)s, CASE WHEN %(ans)s THEN %(now)s::timestamptz END,
-                %(map_name)s, %(official)s, %(tags)s)
+                %(map_name)s, %(official)s, %(tags)s,
+                %(discord)s, %(wipe)s, CASE WHEN %(fresh)s THEN %(now)s::date END)
         ON CONFLICT (game, ip, query_port) DO UPDATE SET
             game_port     = COALESCE(EXCLUDED.game_port, servers.game_port),
             steam_id      = COALESCE(EXCLUDED.steam_id, servers.steam_id),
@@ -62,14 +67,33 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
             excluded      = CASE WHEN servers.excluded = 'farm_listing' THEN NULL ELSE servers.excluded END,
             map_name      = COALESCE(EXCLUDED.map_name, servers.map_name),
             is_official   = COALESCE(EXCLUDED.is_official, servers.is_official),
-            tags          = COALESCE(EXCLUDED.tags, servers.tags)
-        RETURNING id
+            tags          = COALESCE(EXCLUDED.tags, servers.tags),
+            discord       = CASE WHEN %(has_name)s THEN EXCLUDED.discord ELSE servers.discord END,
+            wipe_date     = CASE WHEN EXCLUDED.wipe_date IS NULL THEN servers.wipe_date
+                                 ELSE GREATEST(EXCLUDED.wipe_date, servers.wipe_date) END,
+            fresh_wipe_since = CASE WHEN NOT %(has_name)s THEN servers.fresh_wipe_since
+                                    WHEN %(fresh)s THEN COALESCE(servers.fresh_wipe_since, EXCLUDED.fresh_wipe_since)
+                                    END
+        RETURNING id, fresh_wipe_since
         """,
         {"game": game, "ip": ip, "qp": query_port, "gp": game_port, "sid": steam_id, "name": name,
          "map": map_, "ver": version, "now": now, "ans": answered,
-         "map_name": map_name, "official": is_official, "tags": tags or None},
+         "map_name": map_name, "official": is_official, "tags": tags or None,
+         "has_name": bool(name) and ni is not None,
+         "discord": ni.discord if ni else None, "wipe": ni.wipe_date if ni else None,
+         "fresh": bool(ni and ni.fresh_claim)},
     )
-    server_id = cur.fetchone()[0]
+    server_id, fresh_since = cur.fetchone()
+    wipe = (ni.wipe_date, "dated") if ni and ni.wipe_date else (fresh_since, "claim") if fresh_since else None
+    if wipe:
+        cur.execute(
+            """
+            INSERT INTO server_wipes (server_id, wipe_date, source, first_seen, last_seen)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (server_id, wipe_date) DO UPDATE SET last_seen = EXCLUDED.last_seen
+            """,
+            (server_id, wipe[0], wipe[1], now, now),
+        )
     if name:
         cur.execute(
             """
@@ -84,7 +108,7 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
 
 def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_players, max_players,
                  online: bool, name, map_, version, perspective, password, tags=None,
-                 map_name=None, plist=None, list_verdict=None) -> None:
+                 map_name=None, plist=None, list_verdict=None, rtt_ms=None) -> None:
     """`tags` is a dayz_tags.DayZTags (or None when the server published none); `plist` a
     playerlist.ListSummary when the player list was asked for."""
     from . import playerlist
@@ -93,14 +117,15 @@ def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_playe
         """
         INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players, online,
                                    queue, game_time, list_count, list_named, list_zero_time,
-                                   list_same_time, list_verdict)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                   list_same_time, list_verdict, rtt_ms, list_longest, list_first_group)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT DO NOTHING
         """,
         (server_id, now, steam_players, a2s_players, max_players, online,
          t.queue if t else None, t.game_time if t else None,
          plist.count if plist else None, plist.named if plist else None,
-         plist.zero_time if plist else None, plist.same_time if plist else None, list_verdict),
+         plist.zero_time if plist else None, plist.same_time if plist else None, list_verdict,
+         rtt_ms, plist.longest if plist else None, plist.first_group if plist else None),
     )
     # Honest count: the server's own figure if its player list confirms it, otherwise the
     # lower of its own figure and Steam's (either can be inflated).
@@ -110,10 +135,10 @@ def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_playe
         INSERT INTO server_snapshots (server_id, date, name, map, version, max_players, perspective,
                                       password, players_peak, players_sum, checks, answered_checks,
                                       map_name, official, battleye, modded, time_accel, night_accel,
-                                      queue_peak)
+                                      queue_peak, rtt_ms_sum, rtt_checks, rtt_ms_min, rtt_ms_max)
         VALUES (%(sid)s, %(date)s, %(name)s, %(map)s, %(ver)s, %(maxp)s, %(persp)s, %(pw)s,
                 %(p)s, %(p)s, 1, %(ans)s, %(map_name)s, %(official)s, %(battleye)s, %(modded)s,
-                %(tacc)s, %(nacc)s, %(queue)s)
+                %(tacc)s, %(nacc)s, %(queue)s, %(rtt_sum)s, %(rtt_n)s, %(rtt_lo)s, %(rtt_hi)s)
         ON CONFLICT (server_id, date) DO UPDATE SET
             name            = COALESCE(EXCLUDED.name, server_snapshots.name),
             map             = COALESCE(EXCLUDED.map, server_snapshots.map),
@@ -131,14 +156,20 @@ def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_playe
             modded          = COALESCE(EXCLUDED.modded, server_snapshots.modded),
             time_accel      = COALESCE(EXCLUDED.time_accel, server_snapshots.time_accel),
             night_accel     = COALESCE(EXCLUDED.night_accel, server_snapshots.night_accel),
-            queue_peak      = GREATEST(server_snapshots.queue_peak, EXCLUDED.queue_peak)
+            queue_peak      = GREATEST(server_snapshots.queue_peak, EXCLUDED.queue_peak),
+            rtt_ms_sum      = coalesce(server_snapshots.rtt_ms_sum, 0) + coalesce(EXCLUDED.rtt_ms_sum, 0),
+            rtt_checks      = coalesce(server_snapshots.rtt_checks, 0) + EXCLUDED.rtt_checks,
+            rtt_ms_min      = LEAST(server_snapshots.rtt_ms_min, EXCLUDED.rtt_ms_min),
+            rtt_ms_max      = GREATEST(server_snapshots.rtt_ms_max, EXCLUDED.rtt_ms_max)
         """,
         {"sid": server_id, "date": now.date(), "name": name or None, "map": map_ or None,
          "ver": version or None, "maxp": max_players, "persp": perspective, "pw": password,
          "p": players, "ans": 1 if online else 0, "map_name": map_name,
          "official": t.official if t else None, "battleye": t.battleye if t else None,
          "modded": t.modded if t else None, "tacc": t.time_accel if t else None,
-         "nacc": t.night_accel if t else None, "queue": t.queue if t else None},
+         "nacc": t.night_accel if t else None, "queue": t.queue if t else None,
+         "rtt_sum": rtt_ms if online else None, "rtt_n": 1 if online and rtt_ms is not None else 0,
+         "rtt_lo": rtt_ms if online else None, "rtt_hi": rtt_ms if online else None},
     )
 
 
@@ -180,6 +211,8 @@ def save_workshop_items(conn: psycopg.Connection, items) -> None:
     def ts(v):
         return dt.datetime.fromtimestamp(v, dt.timezone.utc) if v else None
 
+    today = dt.datetime.now(dt.timezone.utc).date()
+
     with conn.cursor() as cur:
         for it in items:
             cur.execute(
@@ -206,6 +239,24 @@ def save_workshop_items(conn: psycopg.Connection, items) -> None:
                  ts(it.created_at), ts(it.updated_at), it.subscribers, it.lifetime_subscribers,
                  it.favourites, it.views, it.status),
             )
+            cur.execute(
+                """
+                INSERT INTO mod_daily (mod_id, date, subscribers, lifetime_subscribers, favourites, views)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (mod_id, date) DO UPDATE SET
+                    subscribers = COALESCE(EXCLUDED.subscribers, mod_daily.subscribers),
+                    lifetime_subscribers = COALESCE(EXCLUDED.lifetime_subscribers, mod_daily.lifetime_subscribers),
+                    favourites = COALESCE(EXCLUDED.favourites, mod_daily.favourites),
+                    views = COALESCE(EXCLUDED.views, mod_daily.views)
+                """,
+                (it.workshop_id, today, it.subscribers, it.lifetime_subscribers, it.favourites, it.views),
+            )
+            if it.updated_at:
+                cur.execute(
+                    """INSERT INTO mod_updates (mod_id, updated_at, file_size) VALUES (%s, %s, %s)
+                       ON CONFLICT DO NOTHING""",
+                    (it.workshop_id, ts(it.updated_at), it.file_size),
+                )
             if it.requires is not None:
                 cur.execute("DELETE FROM mod_dependencies WHERE mod_id = %s", (it.workshop_id,))
                 for req in it.requires:
@@ -328,3 +379,47 @@ def mark_farm_listings(conn) -> int:
         n = cur.rowcount
     conn.commit()
     return n
+
+
+def seed_mod_history(conn) -> tuple[int, int]:
+    """Start mod_daily / mod_updates from what the mods table already holds (idempotent)."""
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO mod_daily (mod_id, date, subscribers, lifetime_subscribers, favourites, views)
+                       SELECT workshop_id, (details_fetched_at AT TIME ZONE 'UTC')::date, subscribers,
+                              lifetime_subscribers, favourites, views
+                       FROM mods WHERE details_fetched_at IS NOT NULL AND subscribers IS NOT NULL
+                       ON CONFLICT DO NOTHING""")
+        daily = cur.rowcount
+        cur.execute("""INSERT INTO mod_updates (mod_id, updated_at, file_size, first_seen)
+                       SELECT workshop_id, updated_at, file_size, coalesce(details_fetched_at, now())
+                       FROM mods WHERE updated_at IS NOT NULL
+                       ON CONFLICT DO NOTHING""")
+        updates = cur.rowcount
+    conn.commit()
+    return daily, updates
+
+
+def refresh_names(conn, today: dt.date) -> int:
+    """Re-parse stored current names (after a parser change, or on first run)."""
+    from . import names
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, current_name FROM servers WHERE current_name IS NOT NULL "
+                    "AND last_seen > now() - interval '3 days'")
+        rows = []
+        for sid, name in cur.fetchall():
+            ni = names.parse(name, today)
+            rows.append((ni.discord, ni.wipe_date, ni.fresh_claim, today, sid))
+        cur.executemany("""UPDATE servers SET discord = %s,
+                               wipe_date = CASE WHEN %s::date IS NULL THEN wipe_date
+                                                ELSE GREATEST(%s::date, wipe_date) END,
+                               fresh_wipe_since = CASE WHEN %s THEN coalesce(fresh_wipe_since, %s) END
+                           WHERE id = %s""",
+                        [(d, w, w, f, t, sid) for d, w, f, t, sid in rows])
+        cur.execute("""INSERT INTO server_wipes (server_id, wipe_date, source, first_seen, last_seen)
+                       SELECT id, wipe_date, 'dated', now(), now() FROM servers WHERE wipe_date IS NOT NULL
+                       UNION ALL
+                       SELECT id, fresh_wipe_since, 'claim', now(), now() FROM servers
+                       WHERE fresh_wipe_since IS NOT NULL AND wipe_date IS NULL
+                       ON CONFLICT DO NOTHING""")
+    conn.commit()
+    return len(rows)

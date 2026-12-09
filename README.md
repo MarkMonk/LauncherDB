@@ -32,7 +32,8 @@ map, the scanner guesses it from the server name.
 
 ### Light check
 
-Steam server list plus one `A2S_INFO` per server. Records Steam's and the server's own player
+Every 2 hours: the Steam server list plus one `A2S_INFO` per server, and the player list
+(`A2S_PLAYER`) from every server with players. Records Steam's and the server's own player
 counts side by side, which phase 2 uses to spot fake servers.
 
 ### Hosting providers
@@ -153,6 +154,34 @@ the last day:
   `server_snapshots.trust_score`.
 - **Manual override.** `override IP:PORT genuine|fake|clear` (query or game port). It wins over
   every rule.
+
+### History kept after every check
+
+- **Restarts** (`server_restarts`, `servers.restart_*`). A restart disconnects everyone, so
+  when a busy server's longest-connected player joined after the previous check, and a group
+  joined within minutes of each other, the server restarted at about *check time minus the
+  longest connection* (a few minutes late, while players rejoin). From a week of these the
+  scanner finds each server's schedule: every 2, 3, 4, 6, 8, 12 or 24 hours, and the first
+  restart of the day in UTC (`restart_at_min`). Only servers with players can be measured. A
+  server seen restarting only every other time reads as twice its real interval until more
+  data comes in. A missed check between two answered ones is kept as `kind = 'offline'`, but
+  isn't used for schedules (packet loss looks the same).
+- **Reply time** (`player_checks.rtt_ms`, daily min / max / sum in `server_snapshots`). Time
+  for the server to answer `A2S_INFO`, measured from the VPS. It is not a player's ping; it
+  shows servers that lag or struggle when busy.
+- **From server names** (`servers.discord`, `wipe_date`, `fresh_wipe_since`, history in
+  `server_wipes`). Discord invites (`discord.gg/…`, `discord.com/invite/…`, `dsc.gg/…`):
+  servers sharing one are usually the same community. Wipe dates next to a wipe word
+  (`WIPE 05.12`, `Wiped 12/05`, `wipe 2026-12-05`, `5th Dec`, Russian `ВАЙП`), accepted from
+  90 days back to 30 ahead. A name that only says "fresh wipe" is recorded as a claim from the
+  day it first appeared.
+- **Mod history** (`mod_daily`, `mod_updates`). Workshop subscribers, favourites and views per
+  mod per day, and every update time Steam reports (with file size), for trending mods and
+  for matching server problems to mod updates.
+- **Permanent totals** (`check_totals`). One row per check for each server kind (official /
+  community), overall, per map and per country: servers, answering, with players, honest
+  players, claimed players, Steam's count, queue and average reply time. `player_checks` is
+  trimmed after 90 days; these rows are kept for ever, for busiest-hour and growth charts.
 
 ## Deploy
 

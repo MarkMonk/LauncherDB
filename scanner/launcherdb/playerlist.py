@@ -25,16 +25,21 @@ class ListSummary:
     named: int          # distinct non-blank names
     zero_time: int      # connected for under a second
     same_time: int      # largest group connected for the same whole minute
+    longest: int = 0     # longest connection in seconds: the server restarted at least this long ago
+    first_group: int = 0  # players who joined within 10 minutes of the longest-connected one
 
     @classmethod
     def of(cls, players) -> "ListSummary":
         names = {p.name.strip() for p in players if p.name and p.name.strip()}
         minutes = Counter(int(p.duration // 60) for p in players if p.duration >= 1)
+        longest = max((p.duration for p in players if p.duration < 30 * 86400), default=0)
         return cls(
             count=len(players),
             named=len(names),
             zero_time=sum(1 for p in players if p.duration < 1),
             same_time=max(minutes.values()) if minutes else 0,
+            longest=int(longest),
+            first_group=sum(1 for p in players if longest >= 1 and longest - 600 <= p.duration <= longest),
         )
 
 

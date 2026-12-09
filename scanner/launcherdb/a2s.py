@@ -46,6 +46,7 @@ class ServerInfo:
     steam_id: int | None = None
     keywords: str = ""
     game_id: int | None = None
+    rtt_ms: int | None = None   # reply time of the final request (after any challenge), from the scanner
 
 
 @dataclass
@@ -206,7 +207,8 @@ async def _recv_payload(proto: _Protocol, timeout: float) -> bytes:
         raise A2SError("unknown packet header")
 
 
-async def _query(host: str, port: int, build_request, timeout: float) -> bytes:
+async def _query(host: str, port: int, build_request, timeout: float) -> tuple[bytes, float]:
+    """Returns the reply payload and the seconds the final request took to answer."""
     loop = asyncio.get_running_loop()
     transport, proto = await loop.create_datagram_endpoint(
         _Protocol, remote_addr=(host, port)
@@ -214,12 +216,13 @@ async def _query(host: str, port: int, build_request, timeout: float) -> bytes:
     try:
         challenge = None
         for _ in range(3):  # initial request + up to two challenge rounds
+            sent = loop.time()
             transport.sendto(build_request(challenge))
             payload = await _recv_payload(proto, timeout)
             if payload[:1] == bytes([CHALLENGE_RESPONSE]) and len(payload) >= 5:
                 challenge = payload[1:5]
                 continue
-            return payload
+            return payload, loop.time() - sent
         raise A2SError("challenge loop")
     finally:
         transport.close()
@@ -229,18 +232,21 @@ async def query_info(host: str, port: int, timeout: float = 2.5) -> ServerInfo:
     def build(challenge):
         return A2S_INFO_REQUEST + (challenge or b"")
 
-    return parse_info(await _query(host, port, build, timeout))
+    payload, rtt = await _query(host, port, build, timeout)
+    info = parse_info(payload)
+    info.rtt_ms = round(rtt * 1000)
+    return info
 
 
 async def query_rules(host: str, port: int, timeout: float = 2.5) -> list[tuple[bytes, bytes]]:
     def build(challenge):
         return A2S_RULES_HEADER + (challenge or NO_CHALLENGE)
 
-    return parse_rules(await _query(host, port, build, timeout))
+    return parse_rules((await _query(host, port, build, timeout))[0])
 
 
 async def query_players(host: str, port: int, timeout: float = 2.5) -> list[Player]:
     def build(challenge):
         return A2S_PLAYER_HEADER + (challenge or NO_CHALLENGE)
 
-    return parse_players(await _query(host, port, build, timeout))
+    return parse_players((await _query(host, port, build, timeout))[0])

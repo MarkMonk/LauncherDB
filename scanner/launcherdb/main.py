@@ -60,6 +60,22 @@ def _full_scan_done_today() -> bool:
     return done
 
 
+def _history_catch_up(conn) -> None:
+    """Fill history tables from data already stored (idempotent, safe to run every start)."""
+    from . import restarts, totals
+    now = dt.datetime.now(dt.timezone.utc)
+    try:
+        daily, updates = db.seed_mod_history(conn)
+        n = db.refresh_names(conn, now.date())
+        filled = totals.backfill(conn)
+        restarts.run(conn, now, lookback_hours=24 * restarts.WINDOW_DAYS)
+        log.info("History catch-up: %d mod-day rows, %d mod updates, %d names parsed, "
+                 "totals for %d earlier checks", daily, updates, n, filled)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("History catch-up failed")
+
+
 def serve() -> None:
     if not config.STEAM_API_KEY:
         raise SystemExit("STEAM_API_KEY is not set")
@@ -76,6 +92,7 @@ def serve() -> None:
     if n:
         log.info("Re-judged %d stored player-list checks", n)
     scan.analyse(conn)   # apply exclusion and threshold changes now, not at the next check
+    _history_catch_up(conn)
     conn.close()
     sched = BlockingScheduler(timezone="UTC")
     sched.add_job(_run, CronTrigger.from_crontab(config.FULL_SCAN_CRON, timezone="UTC"),

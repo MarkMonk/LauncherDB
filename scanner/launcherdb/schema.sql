@@ -248,3 +248,77 @@ CREATE TABLE IF NOT EXISTS ip_blocks (
 CREATE INDEX IF NOT EXISTS ip_blocks_range_idx ON ip_blocks (start_ip, end_ip);
 ALTER TABLE ip_info ADD COLUMN IF NOT EXISTS block_handle       TEXT;
 ALTER TABLE ip_info ADD COLUMN IF NOT EXISTS block_looked_up_at TIMESTAMPTZ;
+
+-- Added 2026-12-09: restarts, reply times, name details, mod history, permanent totals.
+ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS rtt_ms           SMALLINT;  -- reply time from the scanner
+ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS list_longest     INTEGER;   -- longest connection, seconds
+ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS list_first_group SMALLINT;  -- joined within 10 min of the longest
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS rtt_ms_sum       BIGINT;
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS rtt_checks       INTEGER;
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS rtt_ms_min       SMALLINT;
+ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS rtt_ms_max       SMALLINT;
+
+-- Restarts seen (see restarts.py) and each server's restart schedule (UTC).
+CREATE TABLE IF NOT EXISTS server_restarts (
+    server_id    BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    detected_at  TIMESTAMPTZ NOT NULL,   -- the check that revealed it
+    restarted_at TIMESTAMPTZ NOT NULL,   -- estimate
+    kind         TEXT        NOT NULL,   -- 'sessions' (player list) or 'offline' (missed one check)
+    PRIMARY KEY (server_id, detected_at)
+);
+CREATE INDEX IF NOT EXISTS server_restarts_time_idx ON server_restarts (restarted_at);
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS restart_every_min  SMALLINT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS restart_at_min     SMALLINT;   -- first restart of the day, minutes after 00:00 UTC
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS restart_share      REAL;       -- share of seen restarts that fit
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS restart_events     SMALLINT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS restart_updated_at TIMESTAMPTZ;
+
+-- Details from server names (see names.py).
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS discord          TEXT;   -- invite in the current name
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS wipe_date        DATE;   -- latest dated wipe named
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS fresh_wipe_since DATE;   -- first day of a current undated "fresh wipe" claim
+CREATE INDEX IF NOT EXISTS servers_discord_idx ON servers (discord) WHERE discord IS NOT NULL;
+CREATE TABLE IF NOT EXISTS server_wipes (
+    server_id  BIGINT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    wipe_date  DATE   NOT NULL,
+    source     TEXT   NOT NULL,     -- 'dated' (date in the name) or 'claim' (undated "fresh wipe")
+    first_seen TIMESTAMPTZ NOT NULL,
+    last_seen  TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (server_id, wipe_date)
+);
+
+-- Workshop history: one row per mod per day, and each update Steam reports.
+CREATE TABLE IF NOT EXISTS mod_daily (
+    mod_id               BIGINT  NOT NULL REFERENCES mods(workshop_id) ON DELETE CASCADE,
+    date                 DATE    NOT NULL,
+    subscribers          INTEGER,
+    lifetime_subscribers INTEGER,
+    favourites           INTEGER,
+    views                INTEGER,
+    PRIMARY KEY (mod_id, date)
+);
+CREATE TABLE IF NOT EXISTS mod_updates (
+    mod_id     BIGINT      NOT NULL REFERENCES mods(workshop_id) ON DELETE CASCADE,
+    updated_at TIMESTAMPTZ NOT NULL,
+    file_size  BIGINT,
+    first_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (mod_id, updated_at)
+);
+CREATE INDEX IF NOT EXISTS mod_updates_time_idx ON mod_updates (updated_at);
+
+-- Totals per check, kept permanently (see totals.py). dim: 'all' (value ''), 'map', 'country'.
+CREATE TABLE IF NOT EXISTS check_totals (
+    checked_at      TIMESTAMPTZ NOT NULL,
+    kind            TEXT        NOT NULL,   -- official / community / unknown
+    dim             TEXT        NOT NULL,
+    value           TEXT        NOT NULL,
+    servers         INTEGER     NOT NULL,
+    answered        INTEGER     NOT NULL,
+    with_players    INTEGER     NOT NULL,
+    players         INTEGER     NOT NULL,   -- honest
+    claimed_players INTEGER     NOT NULL,   -- what servers said themselves
+    steam_players   INTEGER     NOT NULL,
+    queued          INTEGER     NOT NULL,
+    rtt_ms_avg      SMALLINT,
+    PRIMARY KEY (checked_at, kind, dim, value)
+);

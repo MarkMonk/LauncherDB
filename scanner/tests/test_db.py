@@ -288,14 +288,14 @@ async def test_light_check_settles_inflated_counts_with_player_lists(conn, monke
     monkeypatch.setattr(a2s, "query_players", fake_players)
     await scan.light_check()
 
-    assert sorted(asked) == ["1.1.1.1", "2.2.2.2"]          # only servers claiming more than Steam
+    assert sorted(asked) == ["1.1.1.1", "2.2.2.2", "3.3.3.3"]   # every server with players
     with conn.cursor() as cur:
         cur.execute("""SELECT host(v.ip), c.list_verdict, c.list_named, s.players_peak, v.trust_score
                        FROM player_checks c JOIN servers v ON v.id = c.server_id
                        JOIN server_snapshots s ON s.server_id = v.id ORDER BY v.ip""")
         assert cur.fetchall() == [("1.1.1.1", "confirmed", 56, 58, 100),
                                   ("2.2.2.2", "fake", 0, 0, 100 - 45),
-                                  ("3.3.3.3", None, None, 10, 100)]
+                                  ("3.3.3.3", None, 0, 10, 100)]
 
 
 @pytest.mark.asyncio
@@ -483,3 +483,67 @@ async def test_rdap_lookup_caches_whole_blocks(conn, monkeypatch):
     h = status.collect()["hosting"]
     assert h["block_coverage"]["blocks_cached"] == 1
     assert h["reseller_candidates"][0]["block_holder"] == "Pingperfect Ltd"
+
+
+def test_restarts_names_mod_history_and_totals(conn):
+    """Restart detection and schedule, reply times, Discord / wipe from names, mod history,
+    and permanent per-check totals."""
+    from launcherdb import a2s, db, playerlist, restarts, steam, totals
+    from launcherdb.a2s import Player
+    from launcherdb.scan import Result, _write_results
+
+    listed = steam.ListedServer("9.9.9.9", 27016, 2302, "99", "Deer Isle | WIPE 05.12 | discord.gg/AbC12",
+                                "deerisle", "1.30", 20, 60, "battleye,privHive,mod")
+    other = steam.ListedServer("9.9.9.10", 27016, 2302, "98", "Deer Isle 2 | Fresh wipe | discord.gg/AbC12",
+                               "deerisle", "1.30", 0, 60, "battleye,privHive,mod")
+    t0 = dt.datetime(2026, 12, 1, 0, 37, tzinfo=dt.timezone.utc)
+    # restarts every 4 hours at 02:00, 06:00, ... UTC; checks every 2 hours at :37
+    for k in range(48):
+        t = t0 + dt.timedelta(hours=2 * k)
+        since_restart = ((t.hour - 2) % 4) * 3600 + 37 * 60      # 37 min or 2h37 after a restart
+        players = [Player("", 0, since_restart - 240 - i * 30) for i in range(8)]   # rejoined together
+        players += [Player("", 0, 600.0 + i * 400) for i in range(6) if 600 + i * 400 < since_restart - 300]
+        info = a2s.ServerInfo(listed.name, "deerisle", "dayz", "DayZ", 0, len(players), 60, 0, "d", "l",
+                              False, True, "1.30", keywords="battleye,privHive,mod", rtt_ms=40 + k % 3)
+        r = Result(listed, info)
+        r.plist = playerlist.ListSummary.of(players)
+        _write_results(conn, [r, Result(other)], t, with_mods=False)
+    now = t0 + dt.timedelta(hours=96)
+    restarts.run(conn, now, lookback_hours=24 * 7)
+    nt = restarts.next_restart(240, 120, dt.datetime(2026, 12, 9, 7, 30, tzinfo=dt.timezone.utc))
+    assert nt == dt.datetime(2026, 12, 9, 10, 0, tzinfo=dt.timezone.utc)
+
+    db.save_workshop_items(conn, [steam.WorkshopItem(1559212036, "public", title="CF", subscribers=10,
+                                                     updated_at=1765000000)])
+    db.save_workshop_items(conn, [steam.WorkshopItem(1559212036, "public", title="CF", subscribers=12,
+                                                     updated_at=1765090000)])
+    assert totals.backfill(conn) == 0   # fewer than 100 servers per check: not treated as a check
+    assert totals.record(conn, t0) == 3   # community only: overall, its map, its country
+
+    with conn.cursor() as cur:
+        cur.execute("""SELECT restart_every_min, restart_at_min FROM servers WHERE ip = '9.9.9.9'""")
+        every, at = cur.fetchone()
+        assert every == 240 and 115 <= at <= 130            # every 4h from ~02:00 UTC (a few min late)
+        cur.execute("SELECT count(*) FROM server_restarts WHERE kind = 'sessions'")
+        assert cur.fetchone()[0] >= 20
+        cur.execute("""SELECT discord, wipe_date, fresh_wipe_since FROM servers ORDER BY ip""")
+        rows = cur.fetchall()
+        assert rows[0][:2] == ("discord.gg/AbC12", dt.date(2026, 12, 5))
+        assert rows[1][0] == "discord.gg/AbC12" and rows[1][2] == t0.date()
+        cur.execute("SELECT source, count(*) FROM server_wipes GROUP BY 1 ORDER BY 1")
+        assert cur.fetchall() == [("claim", 1), ("dated", 1)]
+        cur.execute("""SELECT rtt_ms_min, rtt_ms_max, rtt_checks FROM server_snapshots s
+                       JOIN servers v ON v.id = s.server_id WHERE v.ip = '9.9.9.9' AND date = '2026-12-01'""")
+        assert cur.fetchone() == (40, 42, 12)
+        cur.execute("SELECT count(*), max(subscribers) FROM mod_daily")
+        assert cur.fetchone() == (1, 12)
+        cur.execute("SELECT count(*) FROM mod_updates")
+        assert cur.fetchone()[0] == 2
+        cur.execute("""SELECT kind, dim, value, servers, answered, players FROM check_totals
+                       WHERE checked_at = %s ORDER BY dim, value""", (t0,))
+        tot = cur.fetchall()
+        assert ("community", "all", "", 2, 1, 14) in tot
+        assert ("community", "map", "Deer Isle", 2, 1, 14) in tot
+    from launcherdb import status
+    h = status.collect()["history"]
+    assert {"restarts", "names", "mod_history", "check_totals", "reply_times"} <= set(h)

@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, networks, playerlist, rdap, steam
+from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, names, networks,
+               playerlist, rdap, restarts, steam, totals)
 
 log = logging.getLogger(__name__)
 GAME = "dayz"
@@ -66,8 +67,9 @@ async def _paced(items, worker, rate: float, concurrency: int):
 
 
 async def _query_server(res: Result, want_rules: bool, players: str | None = None) -> None:
-    """players: 'all' asks every answering server for its player list, 'suspects' only those
-    claiming more players than Steam lists, None never."""
+    """players: 'all' asks every answering server for its player list; 'occupied' those with
+    players by either count or claiming more than Steam lists (restart times and the fake
+    check); None never."""
     want_rules = want_rules and not res.farm
     s = res.listed
     t = config.QUERY_TIMEOUT
@@ -76,7 +78,8 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
     except Exception:  # noqa: BLE001 - offline or not answering
         return
     suspect = res.info.players > (s.players or 0) + config.INFLATION_MARGIN
-    if not res.farm and (players == "all" or (players == "suspects" and suspect)):
+    occupied = suspect or res.info.players > 0 or (s.players or 0) > 0
+    if not res.farm and (players == "all" or (players == "occupied" and occupied)):
         try:
             res.plist = playerlist.ListSummary.of(
                 await _retry(lambda: a2s.query_players(s.ip, s.query_port, t), config.QUERY_RETRIES))
@@ -124,6 +127,21 @@ async def _hosting(conn, client, results: list[Result], farm_map) -> None:
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Hosting lookup failed")
+
+
+def after_check(conn, checked_at: dt.datetime) -> None:
+    """History kept after each check: restarts and permanent totals. Never fails the scan."""
+    try:
+        restarts.run(conn, checked_at)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Restart detection failed")
+    try:
+        n = totals.record(conn, checked_at)
+        log.info("Stored %d total rows for this check", n)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Check totals failed")
 
 
 def analyse(conn) -> None:
@@ -187,6 +205,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 name, map_raw, (info.version if info else s.version), now, answered=info is not None,
                 map_name=map_name, is_official=tags.official if tags else None,
                 tags=tags.tags if tags else None,
+                name_info=names.parse(name, now.date()) if name else None,
             )
             db.record_check(
                 cur, sid, now,
@@ -201,6 +220,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 password=info.password if info else None,
                 tags=tags, map_name=map_name,
                 plist=r.plist, list_verdict=r.list_verdict,
+                rtt_ms=info.rtt_ms if info else None,
             )
             if with_mods and r.mods is not None:
                 db.record_mods(cur, sid, now.date(), r.mods, r.mods_source)
@@ -259,6 +279,7 @@ async def full_scan() -> None:
                       excluded_listings=n_excluded)
         log.info("Full scan %d done", run_id)
         analyse(conn)
+        after_check(conn, now)
     except Exception as e:
         log.exception("Full scan %d failed", run_id)
         conn.rollback()
@@ -275,7 +296,7 @@ async def light_check() -> None:
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
             listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
-            await _paced(results + samples, lambda r: _query_server(r, want_rules=False, players="suspects"),
+            await _paced(results + samples, lambda r: _query_server(r, want_rules=False, players="occupied"),
                          config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             _write_results(conn, results, now, with_mods=False)
@@ -290,6 +311,7 @@ async def light_check() -> None:
                       excluded_listings=n_excluded)
         log.info("Light check %d done: %d listed, %d answered", run_id, len(listed), answered)
         analyse(conn)
+        after_check(conn, now)
     except Exception as e:
         log.exception("Light check %d failed", run_id)
         conn.rollback()

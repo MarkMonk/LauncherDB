@@ -250,6 +250,91 @@ def _diagnostics(cur) -> dict:
     return d
 
 
+def _history(cur) -> dict:
+    """Restarts, reply times, name details, mod history and permanent totals."""
+    h = {}
+    live = "s.last_seen > now() - interval '24 hours' AND s.excluded IS NULL"
+    h["restarts"] = _rows(cur, """
+        SELECT kind, count(*) AS restarts, count(DISTINCT server_id) AS servers,
+               min(restarted_at) AS first, max(restarted_at) AS last
+        FROM server_restarts GROUP BY kind
+    """)
+    h["restart_schedules"] = _rows(cur, f"""
+        SELECT restart_every_min AS every_min, count(*) AS servers, round(avg(restart_share)::numeric, 2) AS fit
+        FROM servers s WHERE restart_every_min IS NOT NULL AND {live} GROUP BY 1 ORDER BY 2 DESC
+    """)
+    h["restart_examples"] = _rows(cur, f"""
+        SELECT s.current_name AS name, s.restart_every_min AS every_min,
+               lpad((s.restart_at_min / 60)::text, 2, '0') || ':' || lpad(mod(s.restart_at_min, 60)::text, 2, '0') AS first_utc,
+               s.restart_events AS events, s.restart_share AS fit
+        FROM servers s WHERE s.restart_every_min IS NOT NULL AND {live}
+        ORDER BY s.restart_events DESC LIMIT 8
+    """)
+    h["recent_restart_samples"] = _rows(cur, """
+        SELECT s.current_name AS name, r.restarted_at, r.detected_at, c.list_count, c.list_longest,
+               c.list_first_group
+        FROM server_restarts r JOIN servers s ON s.id = r.server_id
+        JOIN player_checks c ON c.server_id = r.server_id AND c.checked_at = r.detected_at
+        WHERE r.kind = 'sessions' ORDER BY r.detected_at DESC, c.list_count DESC LIMIT 6
+    """)
+    h["sessions_latest_check"] = _rows(cur, """
+        WITH t AS (SELECT max(checked_at) AS t FROM player_checks WHERE list_longest IS NOT NULL)
+        SELECT (SELECT t FROM t) AS checked_at, count(*) AS lists,
+               count(*) FILTER (WHERE list_longest > 0) AS with_durations,
+               round(avg(list_longest) / 60) AS avg_longest_min,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY list_longest) / 60 AS median_longest_min,
+               max(list_longest) / 3600 AS max_longest_h
+        FROM player_checks WHERE checked_at = (SELECT t FROM t) AND list_count >= 3
+          AND list_verdict IS DISTINCT FROM 'fake'
+    """)[0]
+    h["reply_times"] = _rows(cur, f"""
+        WITH t AS (SELECT max(checked_at) AS t FROM player_checks WHERE rtt_ms IS NOT NULL)
+        SELECT coalesce(i.country, '??') AS country, count(*) AS servers,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY c.rtt_ms) AS median_ms,
+               percentile_cont(0.9) WITHIN GROUP (ORDER BY c.rtt_ms) AS p90_ms
+        FROM player_checks c JOIN servers s ON s.id = c.server_id LEFT JOIN ip_info i ON i.ip = s.ip
+        WHERE c.checked_at = (SELECT t FROM t) AND c.rtt_ms IS NOT NULL AND s.excluded IS NULL
+        GROUP BY 1 ORDER BY 2 DESC LIMIT 10
+    """)
+    h["names"] = _rows(cur, f"""
+        SELECT count(*) FILTER (WHERE discord IS NOT NULL)             AS with_discord,
+               count(DISTINCT discord)                                 AS distinct_invites,
+               count(*) FILTER (WHERE wipe_date IS NOT NULL)           AS with_wipe_date,
+               count(*) FILTER (WHERE wipe_date > current_date)        AS wipe_date_ahead,
+               count(*) FILTER (WHERE wipe_date >= current_date - 7 AND wipe_date <= current_date) AS wiped_last_7d,
+               count(*) FILTER (WHERE fresh_wipe_since IS NOT NULL)    AS fresh_wipe_claims,
+               count(*)                                                AS servers
+        FROM servers s WHERE {live}
+    """)[0]
+    h["shared_invites"] = _rows(cur, f"""
+        SELECT discord, count(*) AS servers, (array_agg(current_name ORDER BY id))[1:2] AS names
+        FROM servers s WHERE discord IS NOT NULL AND {live}
+        GROUP BY 1 HAVING count(*) > 1 ORDER BY 2 DESC LIMIT 10
+    """)
+    h["wipe_examples"] = _rows(cur, f"""
+        SELECT current_name AS name, wipe_date, fresh_wipe_since
+        FROM servers s WHERE (wipe_date IS NOT NULL OR fresh_wipe_since IS NOT NULL) AND {live}
+        ORDER BY last_seen DESC, id LIMIT 8
+    """)
+    h["mod_history"] = _rows(cur, """
+        SELECT (SELECT count(*) FROM mod_daily) AS mod_day_rows,
+               (SELECT count(DISTINCT date) FROM mod_daily) AS days,
+               (SELECT count(*) FROM mod_updates) AS updates,
+               (SELECT count(*) FROM mod_updates WHERE updated_at > now() - interval '7 days') AS updated_last_7d
+    """)[0]
+    h["check_totals"] = _rows(cur, """
+        SELECT count(DISTINCT checked_at) AS checks, count(*) AS rows,
+               min(checked_at) AS first, max(checked_at) AS last
+        FROM check_totals
+    """)[0]
+    h["by_check"] = _rows(cur, """
+        SELECT checked_at, sum(players) AS players, sum(players) FILTER (WHERE kind = 'official') AS official,
+               sum(servers) AS servers, sum(with_players) AS with_players
+        FROM check_totals WHERE dim = 'all' GROUP BY 1 ORDER BY 1 DESC LIMIT 14
+    """)
+    return h
+
+
 def collect() -> dict:
     conn = db.connect()
     try:
@@ -381,6 +466,7 @@ def collect() -> dict:
             """)[0]
             diag = _diagnostics(cur)
             hosts = _hosting(cur)
+            hist = _history(cur)
     finally:
         conn.close()
 
@@ -389,6 +475,7 @@ def collect() -> dict:
         "totals": totals, "latest_check": latest, "runs": runs, "days": days,
         "top_mods": top_mods, "maps": maps, "perspective": persp, "kinds": kinds, "trust": trust,
         "farms": farm_totals, "hosting": hosts, "diagnostics": diag, "real_server_name_scripts": names,
+        "history": hist,
     }
     return json.loads(json.dumps(data, default=_jsonable))
 
