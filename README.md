@@ -187,7 +187,7 @@ the last day:
 - **Steam's own count** (`scan_runs.steam_total_players`, daily `steam_peak_players`). Steam's
   DayZ-wide player figure at every check, to compare with the real players on visible servers.
 
-### History imports (daily at 11:23 UTC, and soon after start-up when there is work)
+### History imports (every 4 hours at :23, and soon after start-up when there is work)
 
 - **BattleMetrics** (`battlemetrics.py`, table `bm_history`, `servers.bm_id / bm_rank /
   bm_first_seen`). For servers our checks trust (score ≥ `BM_MIN_TRUST`, visible, had
@@ -199,8 +199,10 @@ the last day:
   check BattleMetrics' terms before showing this data on the public site.
 - **Workshop change notes** (`workshop_history.py`, `mod_updates.source = 'changelog'`). Every
   past update date for the top `CHANGELOG_TOP_MODS` (300) mods by servers using them, read
-  once from their public change-note pages at one page every 4 seconds, slowing down
-  further if Steam asks. Only dates are
+  once from their public change-note pages. Steam rate-limits these pages hard (refusals
+  after about 20 quick requests, then a cool-down of several minutes), so it reads one page
+  every 30 seconds, waits 10 minutes after a refusal, and stops after 150 pages a run; the
+  top 300 take a day or two. Only dates are
   kept, not the notes.
 
 ## Deploy

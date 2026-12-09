@@ -29,8 +29,8 @@ _ID = re.compile(r'<p\s+id="(\d{9,11})"')
 _TOTAL = re.compile(r"Showing\s+[\d,]+\s*-\s*[\d,]+\s+of\s+([\d,]+)\s+entries", re.I)
 _HEAD = re.compile(r"Update:\s*([^<]+?)\s*<", re.I)
 MAX_REFUSALS = 4     # refusals in a row before the run stops (done mods are kept)
-BACKOFF = 120        # seconds to wait after a refusal
-MAX_DELAY = 20.0
+BACKOFF = 600        # seconds to wait after a refusal (Steam's cool-down is several minutes)
+MAX_DELAY = 120.0
 _FORMATS = ["%d %b, %Y @ %I:%M%p", "%b %d, %Y @ %I:%M%p", "%d %b @ %I:%M%p", "%b %d @ %I:%M%p"]
 
 
@@ -108,6 +108,9 @@ async def backfill(conn, client: httpx.AsyncClient, now: dt.datetime | None = No
         times: list[dt.datetime] = []
         total = None
         page = 1
+        if stats["pages"] >= config.CHANGELOG_PAGES_PER_RUN:
+            stats["stopped"] = "page budget used (resumes next run)"
+            break
         while page <= config.CHANGELOG_MAX_PAGES:
             if stats["pages"]:
                 await asyncio.sleep(delay)

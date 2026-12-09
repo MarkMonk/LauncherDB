@@ -632,3 +632,21 @@ async def test_changelog_backs_off_and_retries(conn, monkeypatch):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         w = await workshop_history.backfill(conn, client)
     assert w["mods"] == 2 and w["stopped"] is None and len(calls) == 3   # the refused page was asked again
+
+
+@pytest.mark.asyncio
+async def test_changelog_page_budget(conn, monkeypatch):
+    import httpx
+
+    from launcherdb import config, steam, workshop_history
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "CHANGELOG_DELAY", 0)
+    monkeypatch.setattr(config, "CHANGELOG_PAGES_PER_RUN", 2)
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    srv = steam.ListedServer("6.6.6.7", 27016, 2302, "67", "S", "enoch", "1.30", 3, 60, "mod")
+    _write_results(conn, [Result(srv, None, [(1, "A"), (2, "B"), (3, "C")], "a2s")], now, with_mods=True)
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, text='<p id="1760000000">x</p> Showing 1-1 of 1 entries'))
+    async with httpx.AsyncClient(transport=transport) as client:
+        w = await workshop_history.backfill(conn, client)
+        assert w["mods"] == 2 and w["stopped"].startswith("page budget")
+        assert (await workshop_history.backfill(conn, client))["mods"] == 1   # the rest next run

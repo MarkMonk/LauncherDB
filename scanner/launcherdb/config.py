@@ -81,7 +81,7 @@ TRUST_MIN_HISTORY_DAYS = _int("TRUST_MIN_HISTORY_DAYS", 3)  # days of data befor
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
 
 # History imports (see battlemetrics.py, workshop_history.py), daily plus once after start-up.
-IMPORTS_CRON = os.environ.get("IMPORTS_CRON", "23 11 * * *")
+IMPORTS_CRON = os.environ.get("IMPORTS_CRON", "23 */4 * * *")
 BM_ENABLED = os.environ.get("BM_ENABLED", "1").strip() not in ("0", "false", "no", "")
 BM_TOKEN = os.environ.get("BM_TOKEN", "").strip()          # optional: higher rate limit
 BM_PER_MINUTE = _int("BM_PER_MINUTE", 250 if BM_TOKEN else 50)
@@ -90,4 +90,5 @@ BM_MAX_SERVERS = _int("BM_MAX_SERVERS", 4000)               # per run, busiest f
 BM_LIST_PAGES = _int("BM_LIST_PAGES", 80)                   # DayZ list pages (100 each) to match IDs
 CHANGELOG_TOP_MODS = _int("CHANGELOG_TOP_MODS", 300)
 CHANGELOG_MAX_PAGES = _int("CHANGELOG_MAX_PAGES", 30)       # 10 entries a page
-CHANGELOG_DELAY = _float("CHANGELOG_DELAY", 4)              # seconds between page requests (doubles on refusal)
+CHANGELOG_DELAY = _float("CHANGELOG_DELAY", 30)             # seconds between page requests (doubles on refusal)
+CHANGELOG_PAGES_PER_RUN = _int("CHANGELOG_PAGES_PER_RUN", 150)
