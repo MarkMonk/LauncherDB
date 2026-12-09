@@ -1,7 +1,7 @@
 """History backfill from BattleMetrics, for servers our own checks trust.
 
 BattleMetrics keeps per-server history we started too late to collect: player counts
-(hourly for 30 days, daily for 180 days) and downtime (daily, 90 days here). It also
+(hourly for 30 days, daily for 90 days: the API refuses older starts) and downtime (daily, 90 days here). It also
 says when it first saw each server, which is good evidence of age.
 
 Only servers that are visible (not farms, fake networks or excluded names), score at
@@ -30,7 +30,7 @@ BASE = "https://api.battlemetrics.com"
 # (metric, path, resolution in minutes, days back)
 SERIES = [
     ("players", "player-count-history", 60, 30),
-    ("players", "player-count-history", 1440, 180),
+    ("players", "player-count-history", 1440, 90),   # "Start may not be more than 90 days ago"
     ("downtime", "relationships/downtime", 1440, 90),
 ]
 

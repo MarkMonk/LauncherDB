@@ -688,7 +688,7 @@ async def test_bm_rejected_range_is_shortened(conn, monkeypatch):
     assert b["imported"] == 1 and b["points"] == 2
     assert b["days_used"] == {"players/60": 30, "players/1440": 45}
     assert b["skipped_series"] == ["downtime/1440"]
-    assert ("player-count-history", "1440", 180) in asked and ("player-count-history", "1440", 45) in asked
+    assert ("player-count-history", "1440", 90) in asked and ("player-count-history", "1440", 45) in asked
 
 
 
