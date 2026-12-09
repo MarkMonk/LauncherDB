@@ -109,3 +109,11 @@ def test_inflation_direction():
     steam_higher = facts(2, a2s_players=3, steam_players=40, steam_higher_24h=9, answered_24h=12)
     codes = {r["code"] for r in analysis.score(steam_higher, ctx([steam_higher]))[1]}
     assert codes == {"steam_count_higher"}
+
+
+def test_player_list_settles_inflation():
+    fake = facts(1, a2s_players=127, max_players=127, steam_players=0, inflated_24h=1, list_fake_24h=1)
+    assert {r["code"] for r in analysis.score(fake, ctx([fake]))[1]} == {"fake_player_list"}
+    real = facts(2, a2s_players=60, steam_players=0, inflated_24h=12, list_confirmed_24h=1)
+    s, reasons = analysis.score(real, ctx([real]))
+    assert s == 100 and [r["code"] for r in reasons] == ["list_confirms_players"]

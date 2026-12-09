@@ -197,3 +197,10 @@ ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS excluded_listings INTEGER;
 
 -- Players counted as the lower of the server's own figure and Steam's (both raw sums stay too).
 ALTER TABLE daily_stats ADD COLUMN IF NOT EXISTS players INTEGER;
+
+-- Player list (A2S_PLAYER) check, counts only: player names are never stored.
+ALTER TABLE player_checks ADD COLUMN IF NOT EXISTS list_count     SMALLINT;  -- entries returned
+ALTER TABLE player_checks ADD COLUMN IF NOT EXISTS list_named     SMALLINT;  -- distinct non-blank names
+ALTER TABLE player_checks ADD COLUMN IF NOT EXISTS list_zero_time SMALLINT;  -- connected under 1 second
+ALTER TABLE player_checks ADD COLUMN IF NOT EXISTS list_same_time SMALLINT;  -- largest same-minute group
+ALTER TABLE player_checks ADD COLUMN IF NOT EXISTS list_verdict   TEXT;      -- confirmed / fake / NULL

@@ -1,4 +1,4 @@
-"""Minimal asyncio client for Steam's A2S_INFO and A2S_RULES queries.
+"""Minimal asyncio client for Steam's A2S_INFO, A2S_RULES and A2S_PLAYER queries.
 
 Handles the challenge handshake and Source-style split packets, which is all
 DayZ servers use. Compressed split packets (GoldSource / bz2) are not supported.
@@ -14,10 +14,12 @@ SPLIT = b"\xfe\xff\xff\xff"
 
 A2S_INFO_REQUEST = SINGLE + b"TSource Engine Query\x00"
 A2S_RULES_HEADER = SINGLE + b"V"
+A2S_PLAYER_HEADER = SINGLE + b"U"
 NO_CHALLENGE = b"\xff\xff\xff\xff"
 
 INFO_RESPONSE = 0x49  # 'I'
 RULES_RESPONSE = 0x45  # 'E'
+PLAYER_RESPONSE = 0x44  # 'D'
 CHALLENGE_RESPONSE = 0x41  # 'A'
 
 
@@ -138,6 +140,31 @@ def parse_rules(payload: bytes) -> list[tuple[bytes, bytes]]:
     return rules
 
 
+@dataclass
+class Player:
+    name: str
+    score: int
+    duration: float  # seconds connected
+
+
+def parse_players(payload: bytes) -> list[Player]:
+    """Parse an A2S_PLAYER response payload."""
+    r = _Reader(payload)
+    if r.byte() != PLAYER_RESPONSE:
+        raise A2SError("not a player response")
+    count = r.byte()
+    players = []
+    for _ in range(count):
+        if not r.remaining():
+            break  # some servers report a larger count than they send
+        r.byte()  # index (often always 0)
+        name = r.cstring()
+        score = r.unpack("<l")
+        duration = r.unpack("<f")
+        players.append(Player(name, score, duration))
+    return players
+
+
 class _Protocol(asyncio.DatagramProtocol):
     def __init__(self) -> None:
         self.queue: asyncio.Queue[bytes] = asyncio.Queue()
@@ -210,3 +237,10 @@ async def query_rules(host: str, port: int, timeout: float = 2.5) -> list[tuple[
         return A2S_RULES_HEADER + (challenge or NO_CHALLENGE)
 
     return parse_rules(await _query(host, port, build, timeout))
+
+
+async def query_players(host: str, port: int, timeout: float = 2.5) -> list[Player]:
+    def build(challenge):
+        return A2S_PLAYER_HEADER + (challenge or NO_CHALLENGE)
+
+    return parse_players(await _query(host, port, build, timeout))

@@ -36,6 +36,8 @@ log = logging.getLogger(__name__)
 POINTS = {
     "on_farm_ip": 40,                # shares an IP with a server farm
     "not_answering": 40,
+    "fake_player_list": 45,          # claims more players than Steam, and its player list disproves it
+    "list_confirms_players": 0,      # claims more than Steam, but its player list backs the claim
     "inflated_players": 35,          # server's own count higher than Steam's on most checks
     "inflated_players_once": 15,     # ... on some checks
     "steam_count_higher": 10,        # Steam's count higher than the server's own on most checks
@@ -73,6 +75,8 @@ class ServerFacts:
     answered_7d: int = 0
     days_7d: int = 0
     steam_higher_24h: int = 0
+    list_fake_24h: int = 0
+    list_confirmed_24h: int = 0
     mods: list[int] = field(default_factory=list)
 
 
@@ -236,9 +240,15 @@ def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
     answered_checks = max(f.answered_24h, 1)
     latest = (f"latest: server says {f.a2s_players}, Steam lists {f.steam_players}"
               if f.steam_players is not None and f.a2s_players is not None else "")
-    if f.inflated_24h:
+    if f.list_fake_24h:
+        add("fake_player_list", f"Claims more players than Steam lists, and its player list does not "
+                                f"back it up ({f.list_fake_24h} of {f.answered_24h} checks; {latest})")
+    elif f.inflated_24h and f.list_confirmed_24h:
+        add("list_confirms_players", f"Steam lists fewer players, but the server's player list "
+                                     f"confirms its own count ({latest})")
+    elif f.inflated_24h:
         what = (f"The server reported more players than Steam lists on {f.inflated_24h} "
-                f"of {f.answered_24h} checks ({latest})")
+                f"of {f.answered_24h} checks ({latest}); its player list has not been checked yet")
         add("inflated_players" if f.inflated_24h * 2 >= answered_checks else "inflated_players_once", what)
     elif f.steam_higher_24h * 2 >= answered_checks and f.steam_higher_24h:
         add("steam_count_higher", f"Steam listed more players than the server reported on "
@@ -302,8 +312,13 @@ day AS (
            count(*) FILTER (WHERE online AND a2s_players IS NOT NULL AND steam_players IS NOT NULL
                             AND steam_players > a2s_players
                                 + GREATEST(%(margin)s, a2s_players * %(ratio)s)) AS steam_higher,
-           -- honest peak: the lower of the two counts (either can be faked upwards)
-           max(LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players))) AS peak
+           -- honest peak: the server's own count if its player list confirms it, else the lower
+           -- of the two counts (either can be faked upwards)
+           max(CASE WHEN list_verdict = 'confirmed' THEN a2s_players
+                    ELSE LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players))
+               END) AS peak,
+           count(*) FILTER (WHERE list_verdict = 'fake')      AS list_fake,
+           count(*) FILTER (WHERE list_verdict = 'confirmed') AS list_confirmed
     FROM player_checks WHERE checked_at > %(now)s - interval '24 hours'
     GROUP BY server_id
 ),
@@ -326,7 +341,8 @@ SELECT a.id, host(a.ip), a.query_port, a.steam_id, coalesce(a.current_name, ''),
        l.max_players, l.steam_players, l.a2s_players,
        coalesce(d.checks, 0), coalesce(d.answered, 0), coalesce(d.inflated, 0), d.peak,
        coalesce(w.checks, 0), coalesce(w.answered, 0), coalesce(w.days, 0),
-       coalesce(m.mods, '{}'), coalesce(d.steam_higher, 0)
+       coalesce(m.mods, '{}'), coalesce(d.steam_higher, 0),
+       coalesce(d.list_fake, 0), coalesce(d.list_confirmed, 0)
 FROM active a
 LEFT JOIN latest l ON l.server_id = a.id
 LEFT JOIN day d    ON d.server_id = a.id
@@ -340,7 +356,8 @@ def load_facts(conn, now: dt.datetime) -> list[ServerFacts]:
         cur.execute(_FACTS_SQL, {"now": now, "margin": config.INFLATION_MARGIN,
                                  "ratio": config.INFLATION_RATIO})
         return [ServerFacts(*row[:17], checks_7d=int(row[17]), answered_7d=int(row[18]),
-                            days_7d=int(row[19]), mods=list(row[20]), steam_higher_24h=int(row[21]))
+                            days_7d=int(row[19]), mods=list(row[20]), steam_higher_24h=int(row[21]),
+                            list_fake_24h=int(row[22]), list_confirmed_24h=int(row[23]))
                 for row in cur.fetchall()]
 
 

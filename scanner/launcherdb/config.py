@@ -52,6 +52,7 @@ FARM_SAMPLE = _int("FARM_SAMPLE", 3)                  # listings queried directl
 # Phase 2 trust score thresholds.
 INFLATION_MARGIN = _int("INFLATION_MARGIN", 5)        # Steam may exceed the server's own count by
 INFLATION_RATIO = _float("INFLATION_RATIO", 0.2)      # max(margin, ratio * own count) before it counts
+PLAYER_LIST_MATCH = _float("PLAYER_LIST_MATCH", 0.7)  # share of the claimed count the player list must name
 IP_CROWD = _int("IP_CROWD", 25)                       # empty servers on an IP with this many listings
 IP_CROWD_HIGH = _int("IP_CROWD_HIGH", 100)
 TRUST_MIN_HISTORY_DAYS = _int("TRUST_MIN_HISTORY_DAYS", 3)  # days of data before uptime counts

@@ -65,6 +65,21 @@ def _diagnostics(cur) -> dict:
           AND c.a2s_players IS NOT NULL AND c.steam_players IS NOT NULL
         GROUP BY 1 ORDER BY 1
     """)
+    d["player_list_examples"] = _rows(cur, """
+        WITH t AS (SELECT max(checked_at) AS t FROM player_checks WHERE list_verdict IS NOT NULL)
+        (SELECT c.list_verdict AS verdict, host(s.ip) AS ip, s.game_port, left(s.current_name, 50) AS name,
+                c.a2s_players AS claims, c.steam_players AS steam_lists, c.list_count, c.list_named,
+                c.list_zero_time, c.list_same_time
+         FROM player_checks c JOIN servers s ON s.id = c.server_id
+         WHERE c.checked_at = (SELECT t FROM t) AND c.list_verdict = 'confirmed'
+         ORDER BY c.a2s_players DESC LIMIT 8)
+        UNION ALL
+        (SELECT c.list_verdict, host(s.ip), s.game_port, left(s.current_name, 50),
+                c.a2s_players, c.steam_players, c.list_count, c.list_named, c.list_zero_time, c.list_same_time
+         FROM player_checks c JOIN servers s ON s.id = c.server_id
+         WHERE c.checked_at = (SELECT t FROM t) AND c.list_verdict = 'fake'
+         ORDER BY md5(s.id::text) LIMIT 8)
+    """)
     d["duplicate_group_sizes"] = _rows(cur, """
         SELECT CASE WHEN n = 1 THEN '2' WHEN n <= 4 THEN '3-5' WHEN n <= 19 THEN '6-20' ELSE '21+' END
                    AS listings_in_group, count(*) AS groups, sum(n) AS duplicates
@@ -118,13 +133,17 @@ def collect() -> dict:
                        count(*) FILTER (WHERE online)           AS online,
                        coalesce(sum(a2s_players), 0)            AS a2s_players,
                        coalesce(sum(steam_players), 0)          AS steam_players,
-                       coalesce(sum(LEAST(coalesce(a2s_players, steam_players),
-                                          coalesce(steam_players, a2s_players))), 0) AS players,
+                       coalesce(sum(CASE WHEN list_verdict = 'confirmed' THEN a2s_players
+                                         ELSE LEAST(coalesce(a2s_players, steam_players),
+                                                    coalesce(steam_players, a2s_players)) END), 0) AS players,
                        count(*) FILTER (WHERE online AND a2s_players IS NOT NULL
                                         AND steam_players > a2s_players + 10) AS steam_higher_by_10,
                        count(*) FILTER (WHERE online AND a2s_players > steam_players + 10) AS server_higher_by_10,
                        count(*) FILTER (WHERE online AND a2s_players > 0
-                                        AND a2s_players >= max_players)   AS server_says_full
+                                        AND a2s_players >= max_players)   AS server_says_full,
+                       count(*) FILTER (WHERE list_verdict = 'confirmed')   AS list_confirmed,
+                       count(*) FILTER (WHERE list_verdict = 'fake')        AS list_fake,
+                       count(*) FILTER (WHERE list_count IS NOT NULL)       AS lists_received
                 FROM player_checks WHERE checked_at = (SELECT t FROM last)
             """)[0]
 

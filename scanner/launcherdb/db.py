@@ -84,22 +84,27 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
 
 def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_players, max_players,
                  online: bool, name, map_, version, perspective, password, tags=None,
-                 map_name=None) -> None:
-    """`tags` is a dayz_tags.DayZTags (or None when the server published none)."""
+                 map_name=None, plist=None, list_verdict=None) -> None:
+    """`tags` is a dayz_tags.DayZTags (or None when the server published none); `plist` a
+    playerlist.ListSummary when the player list was asked for."""
+    from . import playerlist
     t = tags
     cur.execute(
         """
         INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players, online,
-                                   queue, game_time)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                   queue, game_time, list_count, list_named, list_zero_time,
+                                   list_same_time, list_verdict)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT DO NOTHING
         """,
         (server_id, now, steam_players, a2s_players, max_players, online,
-         t.queue if t else None, t.game_time if t else None),
+         t.queue if t else None, t.game_time if t else None,
+         plist.count if plist else None, plist.named if plist else None,
+         plist.zero_time if plist else None, plist.same_time if plist else None, list_verdict),
     )
-    # Honest count: the lower of the server's own figure and Steam's (either can be inflated).
-    known = [p for p in (a2s_players, steam_players) if p is not None]
-    players = min(known) if known else 0
+    # Honest count: the server's own figure if its player list confirms it, otherwise the
+    # lower of its own figure and Steam's (either can be inflated).
+    players = playerlist.honest_count(a2s_players, steam_players, list_verdict)
     cur.execute(
         """
         INSERT INTO server_snapshots (server_id, date, name, map, version, max_players, perspective,

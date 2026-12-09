@@ -257,3 +257,42 @@ def test_old_farm_rows_are_excluded_and_status_handles_numbers(conn):
         assert cur.fetchone()[0] == 0
     s = status.collect()            # must not fail on numeric values
     assert s["farms"]["farm_ips"] == 1
+
+
+@pytest.mark.asyncio
+async def test_light_check_settles_inflated_counts_with_player_lists(conn, monkeypatch):
+    from launcherdb import a2s, config, scan, steam
+    from launcherdb.a2s import Player
+    monkeypatch.setattr(config, "QUERY_RATE", 0)
+    listed = [steam.ListedServer("1.1.1.1", 27016, 2302, "1", "Busy real", "enoch", "1.28.1", 0, 60, ""),
+              steam.ListedServer("2.2.2.2", 27016, 2302, "2", "Faker", "enoch", "1.28.1", 0, 127, ""),
+              steam.ListedServer("3.3.3.3", 27016, 2302, "3", "Honest", "enoch", "1.28.1", 10, 60, "")]
+    claims = {"1.1.1.1": 58, "2.2.2.2": 127, "3.3.3.3": 10}
+    asked = []
+
+    async def fake_list(client):
+        return listed
+
+    async def fake_info(host, port, timeout=2.5):
+        return a2s.ServerInfo("x", "enoch", "dayz", "DayZ", 0, claims[host], 127, 0, "d", "l",
+                              False, True, "1.28.1")
+
+    async def fake_players(host, port, timeout=2.5):
+        asked.append(host)
+        if host == "1.1.1.1":
+            return [Player(f"p{i}", 0, 300.0 + i * 61) for i in range(56)]
+        return [Player("", 0, 0.0)] * 4
+
+    monkeypatch.setattr(steam, "get_server_list", fake_list)
+    monkeypatch.setattr(a2s, "query_info", fake_info)
+    monkeypatch.setattr(a2s, "query_players", fake_players)
+    await scan.light_check()
+
+    assert sorted(asked) == ["1.1.1.1", "2.2.2.2"]          # only servers claiming more than Steam
+    with conn.cursor() as cur:
+        cur.execute("""SELECT host(v.ip), c.list_verdict, c.list_named, s.players_peak, v.trust_score
+                       FROM player_checks c JOIN servers v ON v.id = c.server_id
+                       JOIN server_snapshots s ON s.server_id = v.id ORDER BY v.ip""")
+        assert cur.fetchall() == [("1.1.1.1", "confirmed", 56, 58, 100),
+                                  ("2.2.2.2", "fake", 0, 0, 100 - 45),
+                                  ("3.3.3.3", None, None, 10, 100)]

@@ -54,8 +54,17 @@ at least `FARM_EMPTY_SHARE` (95%) are empty, counts as a farm:
 Servers report their player count twice: to Steam's list and in their own reply. Many inflate
 their own reply to rank higher in launchers. On 8 Dec 2026, servers claimed about 735,000 players
 in total, while Steam listed about 21,000 (and Steam counted about 36,000 people playing DayZ).
-Both raw figures are kept in `player_checks`, but every stat (`server_snapshots`,
-`daily_stats.players`) uses the lower of the two.
+Both raw figures are kept in `player_checks`.
+
+The player list (A2S_PLAYER) settles which figure is true. The full scan asks every answering
+server for its list, and light checks ask only servers claiming more players than Steam lists.
+A claim is **confirmed** when the list names at least `PLAYER_LIST_MATCH` (70%) of the claimed
+players, and **fake** when it doesn't. It is also fake when most listed players show 0 seconds
+connected, or nearly all joined in the same minute. Only counts are stored (`list_count`,
+`list_named`, `list_zero_time`, `list_same_time`, `list_verdict`): player names never are.
+
+Stats (`server_snapshots`, `daily_stats.players`) use the server's own count when its list
+confirms it, otherwise the lower of the two figures.
 
 ### Excluded servers
 
@@ -83,7 +92,9 @@ the last day:
   | --- | --- | --- |
   | `on_farm_ip` | 40 | Shares an IP with a server farm |
   | `not_answering` | 40 | Steam lists it, but it didn't answer a direct query in 24 hours |
-  | `inflated_players` | 35 | The server's own reply claimed more players than Steam lists on most checks (15 if only some) |
+  | `fake_player_list` | 45 | Claims more players than Steam lists, and its player list disproves it |
+  | `list_confirms_players` | 0 | Claims more than Steam lists, but its player list backs it (shown, not penalised) |
+  | `inflated_players` | 35 | The server's own reply claimed more players than Steam lists on most checks (15 if only some). Used only until the player list has been checked |
   | `steam_count_higher` | 10 | Steam listed more players than the server reports, on most checks |
   | `over_capacity` | 30 | More players than slots |
   | `crowded_ip` | 20 / 35 | Empty, on an IP with 25+ / 100+ listings |

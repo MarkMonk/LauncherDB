@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, maps, steam
+from . import a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, maps, playerlist, steam
 
 log = logging.getLogger(__name__)
 GAME = "dayz"
@@ -23,6 +23,13 @@ class Result:
     mods_source: str | None = None
     rules_error: str | None = None
     farm: bool = False   # a sampled listing from a server farm: info only, not stored as a server
+    plist: playerlist.ListSummary | None = None   # A2S_PLAYER summary (counts only)
+
+    @property
+    def list_verdict(self) -> str | None:
+        if not self.info:
+            return None
+        return playerlist.verdict(self.info.players, self.listed.players, self.plist)
 
 
 def perspective(tags: str) -> str | None:
@@ -58,7 +65,9 @@ async def _paced(items, worker, rate: float, concurrency: int):
     await asyncio.gather(*tasks)
 
 
-async def _query_server(res: Result, want_rules: bool) -> None:
+async def _query_server(res: Result, want_rules: bool, players: str | None = None) -> None:
+    """players: 'all' asks every answering server for its player list, 'suspects' only those
+    claiming more players than Steam lists, None never."""
     want_rules = want_rules and not res.farm
     s = res.listed
     t = config.QUERY_TIMEOUT
@@ -66,6 +75,13 @@ async def _query_server(res: Result, want_rules: bool) -> None:
         res.info = await _retry(lambda: a2s.query_info(s.ip, s.query_port, t), config.QUERY_RETRIES)
     except Exception:  # noqa: BLE001 - offline or not answering
         return
+    suspect = res.info.players > (s.players or 0) + config.INFLATION_MARGIN
+    if not res.farm and (players == "all" or (players == "suspects" and suspect)):
+        try:
+            res.plist = playerlist.ListSummary.of(
+                await _retry(lambda: a2s.query_players(s.ip, s.query_port, t), config.QUERY_RETRIES))
+        except Exception:  # noqa: BLE001 - some servers don't answer player queries
+            pass
     if not want_rules:
         return
     try:
@@ -168,6 +184,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 perspective=tags.perspective if tags else None,
                 password=info.password if info else None,
                 tags=tags, map_name=map_name,
+                plist=r.plist, list_verdict=r.list_verdict,
             )
             if with_mods and r.mods is not None:
                 db.record_mods(cur, sid, now.date(), r.mods, r.mods_source)
@@ -182,7 +199,7 @@ async def full_scan() -> None:
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
             listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
-            await _paced(results + samples, lambda r: _query_server(r, want_rules=True),
+            await _paced(results + samples, lambda r: _query_server(r, want_rules=True, players="all"),
                          config.QUERY_RATE, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             decoded = sum(1 for r in results if r.mods_source == "a2s")
@@ -206,7 +223,8 @@ async def full_scan() -> None:
                 mod_lists_dzsa=dzsa_used,
                 steam_listed_players=sum(r.listed.players for r in results),
                 a2s_players=sum(r.info.players for r in results if r.info),
-                players=sum(min(r.info.players, r.listed.players) if r.info else r.listed.players
+                players=sum(playerlist.honest_count(r.info.players if r.info else None,
+                                                    r.listed.players, r.list_verdict)
                             for r in results),
                 steam_total_players=total_players,
                 farm_ips=len(farm_map),
@@ -240,7 +258,7 @@ async def light_check() -> None:
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
             listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
-            await _paced(results + samples, lambda r: _query_server(r, want_rules=False),
+            await _paced(results + samples, lambda r: _query_server(r, want_rules=False, players="suspects"),
                          config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             _write_results(conn, results, now, with_mods=False)
