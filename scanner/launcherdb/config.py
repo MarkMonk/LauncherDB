@@ -88,6 +88,7 @@ BM_PER_MINUTE = _int("BM_PER_MINUTE", 250 if BM_TOKEN else 50)
 BM_MIN_TRUST = _int("BM_MIN_TRUST", 80)                     # only servers our own checks trust
 BM_MAX_SERVERS = _int("BM_MAX_SERVERS", 4000)               # per run, busiest first
 BM_LIST_PAGES = _int("BM_LIST_PAGES", 80)                   # DayZ list pages (100 each) to match IDs
+BM_SEARCH_UNMATCHED = os.environ.get("BM_SEARCH_UNMATCHED", "1").strip() not in ("0", "false", "no", "")
 CHANGELOG_TOP_MODS = _int("CHANGELOG_TOP_MODS", 300)
 CHANGELOG_MAX_PAGES = _int("CHANGELOG_MAX_PAGES", 30)       # 10 entries a page
 CHANGELOG_DELAY = _float("CHANGELOG_DELAY", 30)             # seconds between page requests (doubles on refusal)

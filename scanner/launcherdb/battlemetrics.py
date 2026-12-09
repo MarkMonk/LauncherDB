@@ -116,7 +116,9 @@ def parse_points(payload: dict) -> list[tuple[dt.datetime, float | None, float |
 
 
 def candidates(conn) -> dict[tuple[str, int], tuple[int, int]]:
-    """(ip, port) -> (server_id, players) for trusted busy servers not yet imported; both ports."""
+    """(ip, port) -> (server_id, players, address port) for trusted busy servers not yet
+    imported, under both ports. The address port is the game port (BattleMetrics shows
+    addresses as IP:game port), or the query port when the game port is unknown."""
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -132,9 +134,9 @@ def candidates(conn) -> dict[tuple[str, int], tuple[int, int]]:
         )
         out = {}
         for sid, ip, qp, gp, peak in cur.fetchall():
-            out[(ip, qp)] = (sid, peak)
+            out[(ip, qp)] = (sid, peak, gp or qp)
             if gp:
-                out.setdefault((ip, gp), (sid, peak))
+                out.setdefault((ip, gp), (sid, peak, gp))
         return out
 
 
@@ -144,19 +146,81 @@ async def match(bm: _Client, wanted: dict) -> dict[int, dict]:
     data = await bm.get("/servers", {"filter[game]": "dayz", "page[size]": "100", "sort": "-players"})
     for page in range(config.BM_LIST_PAGES):
         rows = data.get("data") or []
-        for srv in rows:
-            a = srv.get("attributes") or {}
-            ip = a.get("ip")
-            for port in (a.get("portQuery"), (a.get("details") or {}).get("portQuery"), a.get("port")):
-                hit = wanted.get((ip, port)) if port else None
-                if hit and hit[0] not in found:
-                    found[hit[0]] = {"id": srv.get("id"), **a}
-                    break
+        _take(rows, wanted, found)
         nxt = (data.get("links") or {}).get("next")
         if not rows or not nxt or all((r.get("attributes") or {}).get("players", 0) == 0 for r in rows):
             break
         data = await bm.get(nxt)
     return found
+
+
+SEARCH_RETRY_DAYS = 7   # a server searched for and not found is searched again after this
+
+
+def _ports(a: dict) -> list:
+    return [p for p in (a.get("portQuery"), (a.get("details") or {}).get("portQuery"), a.get("port")) if p]
+
+
+def _take(rows: list, wanted: dict, found: dict, only: set | None = None) -> int:
+    """Record every wanted server in `rows` (BattleMetrics servers). Returns new matches."""
+    n = 0
+    for srv in rows:
+        a = srv.get("attributes") or {}
+        for port in _ports(a):
+            hit = wanted.get((a.get("ip"), port))
+            if hit and hit[0] not in found and (only is None or hit[0] in only):
+                found[hit[0]] = {"id": srv.get("id"), **a}
+                n += 1
+                break
+    return n
+
+
+def _save_ids(cur, found: dict) -> None:
+    cur.executemany("UPDATE servers SET bm_id = %s, bm_first_seen = %s, bm_rank = %s WHERE id = %s",
+                    [(a["id"], _ts(a.get("createdAt")), a.get("rank"), sid) for sid, a in found.items()])
+
+
+def searched_recently(conn) -> set[int]:
+    with conn.cursor() as cur:
+        cur.execute("SELECT id FROM servers WHERE bm_id IS NULL AND bm_searched_at > now() - make_interval(days => %s)",
+                    (SEARCH_RETRY_DAYS,))
+        return {r[0] for r in cur.fetchall()}
+
+
+async def search_unmatched(conn, bm: "_Client", wanted: dict, found: dict) -> dict:
+    """Look up servers the DayZ list didn't match: one search per IP (matches every wanted
+    server on it), then "IP:port" for any still missing. BattleMetrics' search is text
+    search, so every result is checked on IP and port."""
+    skip = searched_recently(conn)
+    todo: dict[str, set[int]] = {}
+    address_port: dict[int, int] = {}
+    peak: dict[str, int] = {}
+    for (ip, _port), (sid, pk, ap) in wanted.items():
+        if sid in found or sid in skip:
+            continue
+        todo.setdefault(ip, set()).add(sid)
+        address_port[sid] = ap
+        peak[ip] = max(peak.get(ip, 0), pk)
+    todo = dict(sorted(todo.items(), key=lambda kv: -peak[kv[0]]))   # busiest first
+    stats = {"searched": sum(len(v) for v in todo.values()), "by_ip": 0, "by_address": 0, "requests": 0}
+    params = {"filter[game]": "dayz", "page[size]": "100"}
+    for k, (ip, sids) in enumerate(todo.items()):
+        data = await bm.get("/servers", {**params, "filter[search]": ip})
+        stats["requests"] += 1
+        stats["by_ip"] += _take(data.get("data") or [], wanted, found, sids)
+        for sid in sids - set(found):
+            data = await bm.get("/servers", {**params, "filter[search]": f"{ip}:{address_port[sid]}"})
+            stats["requests"] += 1
+            if _take(data.get("data") or [], wanted, found, {sid}):
+                stats["by_address"] += 1
+        with conn.cursor() as cur:
+            cur.execute("UPDATE servers SET bm_searched_at = now() WHERE id = ANY(%s)", (list(sids),))
+            _save_ids(cur, {sid: found[sid] for sid in sids if sid in found})
+        conn.commit()
+        if k and k % 500 == 0:
+            log.info("BattleMetrics search: %d / %d IPs, %d found by IP, %d by address",
+                     k, len(todo), stats["by_ip"], stats["by_address"])
+    return stats
 
 
 def _store(conn, sid: int, metric: str, res: int, points) -> int:
@@ -187,11 +251,23 @@ async def backfill(conn, client: httpx.AsyncClient, now: dt.datetime | None = No
         log.warning("BattleMetrics refused the server list (%s); set BM_TOKEN", e)
         stats["auth_needed"] = True
         return stats
+    from_list = len(found)
+    if config.BM_SEARCH_UNMATCHED:
+        try:
+            s2 = await search_unmatched(conn, bm, wanted, found)
+            log.info("BattleMetrics: %d matched from the list, %d more found by search (%d searched, "
+                     "%d requests)", from_list, s2["by_ip"] + s2["by_address"], s2["searched"], s2["requests"])
+            stats["found_by_search"] = s2["by_ip"] + s2["by_address"]
+        except AuthNeeded as e:
+            log.warning("BattleMetrics refused a search (%s); importing the list matches only", e)
+            stats["auth_needed"] = True
+        except Exception:  # noqa: BLE001 - the list matches still get imported
+            conn.rollback()
+            log.exception("BattleMetrics search for unmatched servers failed")
     stats["matched"] = len(found)
     peaks = {v[0]: v[1] for v in wanted.values()}
     with conn.cursor() as cur:
-        cur.executemany("UPDATE servers SET bm_id = %s, bm_first_seen = %s, bm_rank = %s WHERE id = %s",
-                        [(a["id"], _ts(a.get("createdAt")), a.get("rank"), sid) for sid, a in found.items()])
+        _save_ids(cur, found)
     conn.commit()
     log.info("BattleMetrics: %d of %d trusted busy servers matched", len(found), stats["candidates"])
 

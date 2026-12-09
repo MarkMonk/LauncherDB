@@ -714,3 +714,52 @@ async def test_bm_client_retries_timeouts(monkeypatch):
 
 async def _no_sleep(_s):
     return None
+
+
+@pytest.mark.asyncio
+async def test_bm_search_finds_servers_the_list_missed(conn, monkeypatch):
+    import httpx
+
+    from launcherdb import a2s, analysis, battlemetrics, config, steam
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "BM_PER_MINUTE", 100000)
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    rows = []
+    for ip, qp in (("5.5.5.5", 27016), ("5.5.5.5", 27017), ("5.5.5.6", 27016), ("5.5.5.7", 27016)):
+        ls = steam.ListedServer(ip, qp, qp - 24714, ip + str(qp), f"S {ip}:{qp}", "enoch", "1.30", 10, 60, "mod")
+        info = a2s.ServerInfo(ls.name, "enoch", "dayz", "DayZ", 0, 10, 60, 0, "d", "l", False, True, "1.30")
+        rows.append(Result(ls, info))
+    _write_results(conn, rows, now, with_mods=False)
+    analysis.run(conn, now)
+    searches = []
+
+    def srv(i, ip, port, qport):
+        return {"id": str(i), "attributes": {"ip": ip, "port": port, "portQuery": qport, "players": 10}}
+
+    def handler(request):
+        u = request.url
+        if u.path == "/servers":
+            q = u.params.get("filter[search]")
+            if q is None:                                  # the DayZ list: matches nothing
+                return httpx.Response(200, json={"data": [srv(9, "1.1.1.1", 1, 2)], "links": {}})
+            searches.append(q)
+            if q == "5.5.5.5":                             # one IP search finds both servers on it
+                return httpx.Response(200, json={"data": [srv(1, "5.5.5.5", 2302, 27016),
+                                                          srv(2, "5.5.5.5", 2303, 27017),
+                                                          srv(3, "5.5.5.5", 9999, 9998)]})
+            if q == "5.5.5.6:2302":                        # found only by address search (game port)
+                return httpx.Response(200, json={"data": [srv(4, "5.5.5.6", 2302, 27016)]})
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        b = await battlemetrics.backfill(conn, client, now)
+        assert b["matched"] == 3 and b["found_by_search"] == 3
+        assert sorted(searches) == ["5.5.5.5", "5.5.5.6", "5.5.5.6:2302", "5.5.5.7", "5.5.5.7:2302"]
+        searches.clear()
+        await battlemetrics.backfill(conn, client, now)   # 5.5.5.7 was searched: not again for 7 days
+        assert searches == []
+    with conn.cursor() as cur:
+        cur.execute("SELECT host(ip), query_port, bm_id FROM servers ORDER BY ip, query_port")
+        assert cur.fetchall() == [("5.5.5.5", 27016, "1"), ("5.5.5.5", 27017, "2"),
+                                  ("5.5.5.6", 27016, "4"), ("5.5.5.7", 27016, None)]

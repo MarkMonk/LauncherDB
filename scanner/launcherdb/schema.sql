@@ -346,3 +346,4 @@ CREATE TABLE IF NOT EXISTS bm_history (
 ALTER TABLE mod_updates ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'api';  -- 'api' or 'changelog'
 ALTER TABLE mods ADD COLUMN IF NOT EXISTS changelog_fetched_at TIMESTAMPTZ;
 ALTER TABLE mods ADD COLUMN IF NOT EXISTS changelog_entries    INTEGER;   -- total Steam reports
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS bm_searched_at TIMESTAMPTZ;  -- last one-by-one BattleMetrics search

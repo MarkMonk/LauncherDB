@@ -195,7 +195,10 @@ the last day:
   counts hourly for 30 days and daily for 90 days (its API refuses starts more than 90 days
   back), and daily downtime for 90 days, imported
   once per server (a range BattleMetrics rejects is halved and retried, and whatever it
-  serves is kept). `bm_first_seen` is when BattleMetrics first saw the server. Needs
+  serves is kept). Servers the list doesn't match are looked up one by one: one search
+  per IP (it matches every wanted server on that IP), then "IP:game port" for any still
+  missing; every result is checked on IP and port. A server searched for and not found is
+  searched again after 7 days. `bm_first_seen` is when BattleMetrics first saw the server. Needs
   `BM_TOKEN` (BattleMetrics refuses requests without one, checked 9 Dec 2026); 250 requests
   a minute with it. For our own gap-filling and checks:
   check BattleMetrics' terms before showing this data on the public site.
