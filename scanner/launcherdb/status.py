@@ -46,6 +46,28 @@ def _hosting(cur) -> dict:
             WHERE s.excluded IS NULL AND s.last_seen > now() - interval '24 hours'
         )
     """
+    # Real players by server kind at the latest check (honest counts, visible servers only).
+    h["players_by_kind"] = _rows(cur, base + """
+        SELECT CASE WHEN s.is_official THEN 'official'
+                    WHEN s.is_official IS FALSE THEN 'community'
+                    ELSE 'unknown' END AS kind,
+               count(*) AS servers,
+               count(*) FILTER (WHERE coalesce(r.players, 0) > 0) AS servers_with_players,
+               coalesce(sum(r.players), 0) AS players,
+               max(r.players) AS busiest_server
+        FROM real r JOIN servers s ON s.id = r.id
+        GROUP BY 1 ORDER BY 4 DESC
+    """)
+    h["players_by_kind_and_perspective"] = _rows(cur, base + """,
+        p AS (SELECT DISTINCT ON (server_id) server_id, perspective, modded FROM server_snapshots
+              ORDER BY server_id, date DESC)
+        SELECT CASE WHEN s.is_official THEN 'official' ELSE 'community' END AS kind,
+               coalesce(p.perspective, '?') AS perspective,
+               CASE WHEN p.modded THEN 'modded' WHEN p.modded IS FALSE THEN 'vanilla' ELSE '?' END AS mods,
+               count(*) AS servers, coalesce(sum(r.players), 0) AS players
+        FROM real r JOIN servers s ON s.id = r.id LEFT JOIN p ON p.server_id = r.id
+        GROUP BY 1, 2, 3 ORDER BY 5 DESC
+    """)
     h["coverage"] = _rows(cur, base + """
         SELECT count(*) AS servers, count(as_name) AS looked_up, count(provider) AS provider_known FROM real
     """)[0]
