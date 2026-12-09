@@ -122,6 +122,32 @@ def _diagnostics(cur) -> dict:
          WHERE c.checked_at = (SELECT t FROM t) AND c.list_verdict = 'fake'
          ORDER BY md5(s.id::text) LIMIT 8)
     """)
+    # Do honest servers (own count matches Steam's) return full player lists? Calibrates
+    # whether an empty list really means a faked count. Uses the latest full scan, which asks all.
+    d["player_list_honest_servers"] = _rows(cur, """
+        WITH f AS (SELECT started_at, finished_at FROM scan_runs
+                   WHERE kind = 'full' AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1),
+        c AS (SELECT c.* FROM player_checks c, f
+              WHERE c.checked_at BETWEEN f.started_at - interval '1 minute' AND f.finished_at
+                AND c.online AND c.steam_players >= 5
+                AND c.a2s_players BETWEEN c.steam_players - 2 AND c.steam_players + 2)
+        SELECT count(*) AS honest_servers,
+               count(list_count) AS lists_received,
+               count(*) FILTER (WHERE list_count = 0) AS empty_lists,
+               count(*) FILTER (WHERE list_named >= 0.7 * a2s_players) AS lists_matching_count,
+               round(avg(list_named::numeric / nullif(a2s_players, 0)), 2) AS avg_named_share
+        FROM c
+    """)[0]
+    d["player_list_suspects_full_scan"] = _rows(cur, """
+        WITH f AS (SELECT started_at, finished_at FROM scan_runs
+                   WHERE kind = 'full' AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1)
+        SELECT count(*) AS suspects, count(list_count) AS lists_received,
+               count(*) FILTER (WHERE list_count = 0) AS empty_lists,
+               count(*) FILTER (WHERE list_verdict = 'confirmed') AS confirmed
+        FROM player_checks c, f
+        WHERE c.checked_at BETWEEN f.started_at - interval '1 minute' AND f.finished_at
+          AND c.online AND c.a2s_players > coalesce(c.steam_players, 0) + 5
+    """)[0]
     d["duplicate_group_sizes"] = _rows(cur, """
         SELECT CASE WHEN n = 1 THEN '2' WHEN n <= 4 THEN '3-5' WHEN n <= 19 THEN '6-20' ELSE '21+' END
                    AS listings_in_group, count(*) AS groups, sum(n) AS duplicates
