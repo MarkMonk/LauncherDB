@@ -281,7 +281,7 @@ async def test_light_check_settles_inflated_counts_with_player_lists(conn, monke
         asked.append(host)
         if host == "1.1.1.1":
             return [Player(f"p{i}", 0, 300.0 + i * 61) for i in range(56)]
-        return [Player("", 0, 0.0)] * 4
+        return []                                       # faked count: empty list
 
     monkeypatch.setattr(steam, "get_server_list", fake_list)
     monkeypatch.setattr(a2s, "query_info", fake_info)
@@ -333,3 +333,20 @@ async def test_hosting_lookup_caches_and_feeds_status(conn, monkeypatch):
 
     monkeypatch.setattr(config, "IPINFO_TOKEN", "")
     assert await hosting.enrich(conn, None, {"9.9.9.9"}) == 0                 # no token: skipped
+
+
+
+def test_rejudge_applies_rule_changes(conn):
+    from launcherdb import db, playerlist
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    with conn.cursor() as cur:
+        sid = db.upsert_server(cur, "dayz", "1.1.1.1", 27016, 2302, None, "x", "enoch", "1.28.1", now, True)
+        # stored under the old name-based rule: 40 unnamed entries for a claim of 42 -> "fake"
+        cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players,
+                       online, list_count, list_named, list_zero_time, list_same_time, list_verdict)
+                       VALUES (%s, %s, 0, 42, 60, true, 40, 0, 0, 3, 'fake')""", (sid, now))
+    conn.commit()
+    assert playerlist.rejudge(conn) == 1
+    with conn.cursor() as cur:
+        cur.execute("SELECT list_verdict FROM player_checks")
+        assert cur.fetchone()[0] == "confirmed"

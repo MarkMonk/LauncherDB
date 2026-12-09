@@ -134,7 +134,8 @@ def _diagnostics(cur) -> dict:
         SELECT count(*) AS honest_servers,
                count(list_count) AS lists_received,
                count(*) FILTER (WHERE list_count = 0) AS empty_lists,
-               count(*) FILTER (WHERE list_named >= 0.7 * a2s_players) AS lists_matching_count,
+               count(*) FILTER (WHERE list_count >= 0.7 * a2s_players) AS lists_matching_count,
+               round(avg(list_count::numeric / nullif(a2s_players, 0)), 2) AS avg_entries_share,
                round(avg(list_named::numeric / nullif(a2s_players, 0)), 2) AS avg_named_share
         FROM c
     """)[0]

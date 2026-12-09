@@ -32,10 +32,11 @@ def test_summary_counts_only():
 def test_verdicts():
     real = ListSummary.of(real_list(55))
     assert playerlist.verdict(60, 0, real) == "confirmed"            # 55 named >= 70% of 60
-    assert playerlist.verdict(127, 0, ListSummary.of(real_list(12))) == "fake"
+    assert playerlist.verdict(127, 0, ListSummary.of(real_list(12))) == "fake"    # far too short
     assert playerlist.verdict(127, 0, ListSummary.of([])) == "fake"
-    blank = ListSummary.of([Player("", 0, 5)] * 127)
-    assert playerlist.verdict(127, 0, blank) == "fake"
+    # DayZ sends blank names: a full list of unnamed entries still confirms the count
+    blank = ListSummary.of([Player("", 0, 60.0 * (i + 1) + 7) for i in range(120)])
+    assert playerlist.verdict(127, 0, blank) == "confirmed"
     all_new = ListSummary.of([Player(f"p{i}", 0, 0.0) for i in range(100)])
     assert playerlist.verdict(100, 0, all_new) == "fake"
     same_minute = ListSummary.of([Player(f"p{i}", 0, 3600 + i * 0.5) for i in range(100)])

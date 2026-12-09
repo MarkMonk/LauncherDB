@@ -70,9 +70,12 @@ Both raw figures are kept in `player_checks`.
 
 The player list (A2S_PLAYER) settles which figure is true. The full scan asks every answering
 server for its list, and light checks ask only servers claiming more players than Steam lists.
-A claim is **confirmed** when the list names at least `PLAYER_LIST_MATCH` (70%) of the claimed
-players, and **fake** when it doesn't. It is also fake when most listed players show 0 seconds
-connected, or nearly all joined in the same minute. Only counts are stored (`list_count`,
+A claim is **confirmed** when the list has at least `PLAYER_LIST_MATCH` (70%) as many entries as
+the claimed count, and **fake** when it doesn't (usually the list is empty). It is also fake
+when most entries show 0 seconds connected, or nearly all joined in the same minute. DayZ
+sends blank player names, so the rule counts entries, not names. On 9 Dec 2026, 416 honest
+servers all returned non-empty lists, and none had names. When the rule changes, the scanner
+re-judges the last 2 days of stored checks at start-up. Only counts are stored (`list_count`,
 `list_named`, `list_zero_time`, `list_same_time`, `list_verdict`): player names never are.
 
 Stats (`server_snapshots`, `daily_stats.players`) use the server's own count when its list

@@ -69,8 +69,11 @@ def serve() -> None:
     n = db.close_interrupted_runs(conn)
     if n:
         log.info("Marked %d unfinished scan run(s) as interrupted", n)
-    from . import hosting
+    from . import hosting, playerlist
     hosting.remap(conn)  # apply provider-table changes to stored lookups
+    n = playerlist.rejudge(conn)  # apply player-list rule changes to recent checks
+    if n:
+        log.info("Re-judged %d stored player-list checks", n)
     scan.analyse(conn)   # apply exclusion and threshold changes now, not at the next check
     conn.close()
     sched = BlockingScheduler(timezone="UTC")

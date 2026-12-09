@@ -2,9 +2,12 @@
 
 Many DayZ servers inflate the player count in their A2S_INFO reply to rank higher in
 launchers, while telling Steam's list they have 0. The player list settles which figure is
-true: a real busy server lists that many distinct, named players who have been connected
-for a while. A faked count usually comes with an empty or short list, blank names, every
-player at 0 seconds, or everyone connected for the same time.
+true: a real busy server returns about that many entries, connected for varied lengths of
+time. A faked count usually comes with an empty or short list, every entry at 0 seconds, or
+everyone connected for the same time.
+
+DayZ sends blank player names (checked 9 Dec 2026: 416 honest servers, all lists non-empty,
+none with names), so the verdict counts entries, not names.
 
 Only counts are kept. Player names are never stored.
 """
@@ -42,12 +45,32 @@ def verdict(claimed: int | None, steam: int | None, s: ListSummary | None) -> st
         return None
     if claimed <= (steam or 0) + config.INFLATION_MARGIN:
         return None  # not claiming more than Steam lists: nothing to settle
-    need = claimed * config.PLAYER_LIST_MATCH
-    if s.named < need:
-        return "fake"
+    if s.count < claimed * config.PLAYER_LIST_MATCH:
+        return "fake"     # the list is empty or far shorter than the claim
     if s.count >= 10 and (s.zero_time > 0.5 * s.count or s.same_time > 0.6 * s.count):
         return "fake"  # names present, but nobody has been connected, or all joined at once
     return "confirmed"
+
+
+def rejudge(conn, days: int = 2) -> int:
+    """Re-apply verdict() to stored checks (after a rule change). Returns rows changed."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT server_id, checked_at, a2s_players, steam_players, list_count, list_named,
+                      list_zero_time, list_same_time, list_verdict
+               FROM player_checks
+               WHERE list_count IS NOT NULL AND checked_at > now() - %s * interval '1 day'""",
+            (days,),
+        )
+        changes = []
+        for sid, at, a2s, steam, cnt, named, zero, same, old in cur.fetchall():
+            v = verdict(a2s, steam, ListSummary(cnt, named or 0, zero or 0, same or 0))
+            if v != old:
+                changes.append((v, sid, at))
+        cur.executemany("UPDATE player_checks SET list_verdict = %s WHERE server_id = %s AND checked_at = %s",
+                        changes)
+    conn.commit()
+    return len(changes)
 
 
 def honest_count(a2s: int | None, steam: int | None, v: str | None) -> int:
