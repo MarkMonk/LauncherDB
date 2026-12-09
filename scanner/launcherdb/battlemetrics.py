@@ -61,8 +61,13 @@ class _Client:
                 await asyncio.sleep(wait)
             self.last = loop.time()
             self.requests += 1
-            r = await self.client.get(url if url.startswith("http") else BASE + url,
-                                      params=params, headers=self.headers, timeout=30)
+            try:
+                r = await self.client.get(url if url.startswith("http") else BASE + url,
+                                          params=params, headers=self.headers, timeout=60)
+            except httpx.TransportError as e:   # timeouts and dropped connections: wait and retry
+                log.info("BattleMetrics: %s, retrying", type(e).__name__)
+                await asyncio.sleep(10 * (attempt + 1))
+                continue
             if r.status_code == 429:
                 delay = float(r.headers.get("Retry-After") or 60)
                 log.warning("BattleMetrics rate limit: waiting %.0f s", delay)

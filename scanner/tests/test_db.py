@@ -689,3 +689,28 @@ async def test_bm_rejected_range_is_shortened(conn, monkeypatch):
     assert b["days_used"] == {"players/60": 30, "players/1440": 45}
     assert b["skipped_series"] == ["downtime/1440"]
     assert ("player-count-history", "1440", 180) in asked and ("player-count-history", "1440", 45) in asked
+
+
+
+@pytest.mark.asyncio
+async def test_bm_client_retries_timeouts(monkeypatch):
+    import httpx
+
+    from launcherdb import battlemetrics, config
+    monkeypatch.setattr(config, "BM_PER_MINUTE", 100000)
+    monkeypatch.setattr(battlemetrics.asyncio, "sleep", _no_sleep)
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) < 3:
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await battlemetrics._Client(client).get("/servers") == {"data": []}
+    assert len(calls) == 3
+
+
+async def _no_sleep(_s):
+    return None
