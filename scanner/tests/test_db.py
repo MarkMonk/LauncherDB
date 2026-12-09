@@ -547,3 +547,64 @@ def test_restarts_names_mod_history_and_totals(conn):
     from launcherdb import status
     h = status.collect()["history"]
     assert {"restarts", "names", "mod_history", "check_totals", "reply_times"} <= set(h)
+
+
+@pytest.mark.asyncio
+async def test_history_imports_with_fake_sites(conn, monkeypatch):
+    """BattleMetrics matching and history, Workshop change notes, against stand-in sites."""
+    import httpx
+
+    from launcherdb import a2s, analysis, battlemetrics, config, steam, workshop_history
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "BM_PER_MINUTE", 100000)
+    monkeypatch.setattr(config, "CHANGELOG_DELAY", 0)
+
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    busy = steam.ListedServer("7.7.7.7", 27016, 2302, "77", "Busy", "chernarusplus", "1.30", 40, 60, "mod")
+    empty = steam.ListedServer("7.7.7.8", 27016, 2302, "78", "Empty", "chernarusplus", "1.30", 0, 60, "mod")
+    info = a2s.ServerInfo("Busy", "chernarusplus", "dayz", "DayZ", 0, 40, 60, 0, "d", "l", False, True, "1.30")
+    _write_results(conn, [Result(busy, info, [(1559212036, "CF")], "a2s"), Result(empty)], now, with_mods=True)
+    analysis.run(conn, now)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = request.url
+        if u.host == "api.battlemetrics.com":
+            if u.path == "/servers" and "key" not in str(u.query):
+                return httpx.Response(200, json={"data": [
+                    {"id": "111", "attributes": {"ip": "7.7.7.7", "port": 2302, "portQuery": 27016, "players": 40,
+                                                 "rank": 12, "createdAt": "2025-01-05T00:00:00.000Z"}}],
+                    "links": {"next": "https://api.battlemetrics.com/servers?page%5Bkey%5D=x"}})
+            if u.path == "/servers":
+                return httpx.Response(200, json={"data": [
+                    {"id": "222", "attributes": {"ip": "9.9.9.9", "port": 1, "players": 0}}], "links": {}})
+            if u.path.endswith("/player-count-history"):
+                return httpx.Response(200, json={"data": [
+                    {"type": "dataPoint", "attributes": {"timestamp": "2026-11-01T00:00:00Z", "value": 33.0,
+                                                         "min": 5, "max": 58}}]})
+            if u.path.endswith("/relationships/downtime"):
+                return httpx.Response(200, json={"data": [
+                    {"type": "dataPoint", "attributes": {"timestamp": "2026-11-01T00:00:00Z", "value": 600}}]})
+        if u.host == "steamcommunity.com":
+            return httpx.Response(200, text='<p id="1760336793">x</p><p id="1739954280">y</p>'
+                                            "Showing 1-2 of 2 entries")
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        w = await workshop_history.backfill(conn, client)
+        b = await battlemetrics.backfill(conn, client)
+    assert w["mods"] == 1 and w["dates_added"] == 2
+    assert b == {"candidates": 1, "matched": 1, "imported": 1, "points": 3, "requests": 5, "auth_needed": False}
+    with conn.cursor() as cur:
+        cur.execute("SELECT bm_id, bm_rank, bm_first_seen::date, bm_backfilled_at IS NOT NULL FROM servers "
+                    "WHERE ip = '7.7.7.7'")
+        assert cur.fetchone() == ("111", 12, dt.date(2025, 1, 5), True)
+        cur.execute("SELECT metric, resolution, value FROM bm_history ORDER BY 1, 2")
+        assert cur.fetchall() == [("downtime", 1440, 600.0), ("players", 60, 33.0), ("players", 1440, 33.0)]
+        cur.execute("SELECT count(*) FROM mod_updates WHERE source = 'changelog'")
+        assert cur.fetchone()[0] == 2
+    # a second run has nothing left to do
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert (await workshop_history.backfill(conn, client))["mods"] == 0
+        assert (await battlemetrics.backfill(conn, client))["candidates"] == 0
+    from launcherdb import status
+    assert status.collect()["history"]["imports"]["bm_imported"] == 1

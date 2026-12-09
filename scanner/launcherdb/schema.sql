@@ -322,3 +322,27 @@ CREATE TABLE IF NOT EXISTS check_totals (
     rtt_ms_avg      SMALLINT,
     PRIMARY KEY (checked_at, kind, dim, value)
 );
+
+-- Added 2026-12-09 (2): Steam's own DayZ player count at every check, history imports.
+ALTER TABLE scan_runs   ADD COLUMN IF NOT EXISTS steam_total_players INTEGER;  -- Steam-wide DayZ players at this check
+ALTER TABLE daily_stats ADD COLUMN IF NOT EXISTS steam_peak_players  INTEGER;  -- highest of the day's checks
+
+-- BattleMetrics (see battlemetrics.py). metric: 'players' or 'downtime'; resolution in minutes.
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS bm_first_seen    TIMESTAMPTZ;  -- when BattleMetrics first saw the server
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS bm_rank          INTEGER;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS bm_backfilled_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS bm_history (
+    server_id  BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    metric     TEXT        NOT NULL,
+    resolution SMALLINT    NOT NULL,
+    at         TIMESTAMPTZ NOT NULL,
+    value      REAL,
+    min_value  REAL,
+    max_value  REAL,
+    PRIMARY KEY (server_id, metric, resolution, at)
+);
+
+-- Workshop change notes (see workshop_history.py): update dates from before we started.
+ALTER TABLE mod_updates ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'api';  -- 'api' or 'changelog'
+ALTER TABLE mods ADD COLUMN IF NOT EXISTS changelog_fetched_at TIMESTAMPTZ;
+ALTER TABLE mods ADD COLUMN IF NOT EXISTS changelog_entries    INTEGER;   -- total Steam reports

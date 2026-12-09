@@ -423,3 +423,15 @@ def refresh_names(conn, today: dt.date) -> int:
                        ON CONFLICT DO NOTHING""")
     conn.commit()
     return len(rows)
+
+
+def bump_steam_peak(conn, date: dt.date, players: int | None) -> None:
+    """Highest Steam-wide DayZ player count seen at any check that day."""
+    if players is None:
+        return
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO daily_stats (date, steam_peak_players) VALUES (%s, %s)
+                       ON CONFLICT (date) DO UPDATE SET steam_peak_players =
+                           GREATEST(daily_stats.steam_peak_players, EXCLUDED.steam_peak_players)""",
+                    (date, players))
+    conn.commit()

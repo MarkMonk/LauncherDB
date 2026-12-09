@@ -327,6 +327,35 @@ def _history(cur) -> dict:
                min(checked_at) AS first, max(checked_at) AS last
         FROM check_totals
     """)[0]
+    h["imports"] = _rows(cur, """
+        SELECT (SELECT count(*) FROM servers WHERE bm_id IS NOT NULL)             AS bm_matched,
+               (SELECT count(*) FROM servers WHERE bm_backfilled_at IS NOT NULL)  AS bm_imported,
+               (SELECT count(*) FROM servers WHERE bm_first_seen < now() - interval '1 year') AS bm_seen_over_1y,
+               (SELECT count(*) FROM servers WHERE bm_first_seen < now() - interval '30 days') AS bm_seen_over_30d,
+               (SELECT min(at) FROM bm_history WHERE metric = 'players')          AS bm_oldest_point,
+               (SELECT count(*) FROM mods WHERE changelog_fetched_at IS NOT NULL) AS changelog_mods,
+               (SELECT count(*) FROM mod_updates WHERE source = 'changelog')      AS changelog_dates,
+               (SELECT min(updated_at) FROM mod_updates)                          AS oldest_mod_update
+    """)[0]
+    h["bm_series"] = _rows(cur, """
+        SELECT metric, resolution, count(DISTINCT server_id) AS servers, count(*) AS points,
+               min(at) AS first, max(at) AS last, round(avg(value)::numeric, 1) AS avg_value,
+               max(value) AS max_value
+        FROM bm_history GROUP BY 1, 2 ORDER BY 1, 2
+    """)
+    h["bm_examples"] = _rows(cur, """
+        SELECT s.current_name AS name, s.bm_id, s.bm_rank, s.bm_first_seen,
+               (SELECT round(avg(value)::numeric, 1) FROM bm_history b WHERE b.server_id = s.id
+                  AND metric = 'players' AND resolution = 1440) AS bm_daily_avg,
+               (SELECT max(players_peak) FROM server_snapshots sn WHERE sn.server_id = s.id
+                  AND sn.date >= current_date - 1) AS our_peak
+        FROM servers s WHERE s.bm_backfilled_at IS NOT NULL
+        ORDER BY s.bm_rank NULLS LAST LIMIT 6
+    """)
+    h["steam_total_by_check"] = _rows(cur, """
+        SELECT started_at, kind, steam_total_players FROM scan_runs
+        WHERE steam_total_players IS NOT NULL ORDER BY id DESC LIMIT 6
+    """)
     h["by_check"] = _rows(cur, """
         SELECT checked_at, sum(players) AS players, sum(players) FILTER (WHERE kind = 'official') AS official,
                sum(servers) AS servers, sum(with_players) AS with_players

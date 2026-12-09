@@ -3,6 +3,7 @@
     serve                          scheduler (default)
     full | light                   run a full scan / light check now
     analyse                        recompute duplicates and trust scores now
+    imports                        run the history imports now (Workshop change notes, BattleMetrics)
     override IP:PORT genuine|fake|clear   mark a server by hand
     status | init-db
 """
@@ -22,6 +23,7 @@ from . import analysis, config, db, scan, status
 
 log = logging.getLogger("launcherdb")
 _lock = threading.Lock()  # never run two scans at once
+_imports_lock = threading.Lock()  # history imports run beside scans, never twice at once
 
 
 def _run(kind: str) -> None:
@@ -33,6 +35,54 @@ def _run(kind: str) -> None:
     finally:
         _lock.release()
     status.log_status()
+
+
+def _imports() -> None:
+    """Change-note dates for the top mods, then BattleMetrics history for trusted servers."""
+    if not _imports_lock.acquire(blocking=False):
+        log.info("Skipping history imports: already running")
+        return
+    import httpx
+
+    from . import battlemetrics, workshop_history
+
+    async def go(conn):
+        async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
+            w = b = None
+            try:
+                w = await workshop_history.backfill(conn, client)
+                log.info("Workshop change notes: %s", w)
+            except Exception:  # noqa: BLE001
+                conn.rollback()
+                log.exception("Workshop change-note import failed")
+            try:
+                b = await battlemetrics.backfill(conn, client)
+                log.info("BattleMetrics history: %s", b)
+            except Exception:  # noqa: BLE001
+                conn.rollback()
+                log.exception("BattleMetrics import failed")
+            return w, b
+
+    try:
+        conn = db.connect()
+        run_id = db.start_run(conn, "imports")
+        w, b = asyncio.run(go(conn))
+        db.finish_run(conn, run_id, mods_fetched=(w or {}).get("mods"),
+                      servers_queried=(b or {}).get("matched"), servers_answered=(b or {}).get("imported"),
+                      error=None if w is not None and b is not None else "see log")
+        conn.close()
+    finally:
+        _imports_lock.release()
+
+
+def _imports_pending() -> bool:
+    from . import battlemetrics, workshop_history
+    conn = db.connect()
+    try:
+        return bool(workshop_history.top_mods(conn, config.CHANGELOG_TOP_MODS)) or \
+            (config.BM_ENABLED and bool(battlemetrics.candidates(conn)))
+    finally:
+        conn.close()
 
 
 def _wait_for_db(tries: int = 30) -> None:
@@ -101,6 +151,11 @@ def serve() -> None:
                   args=["light"], id="light", max_instances=1, coalesce=True)
     sched.add_job(status.log_status, "interval", minutes=15, id="status", max_instances=1,
                   coalesce=True, next_run_time=dt.datetime.now(dt.timezone.utc))
+    sched.add_job(_imports, CronTrigger.from_crontab(config.IMPORTS_CRON, timezone="UTC"),
+                  id="imports", max_instances=1, coalesce=True)
+    if _imports_pending():
+        sched.add_job(_imports, "date", run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2),
+                      id="startup-imports")
     if config.RUN_FULL_SCAN_ON_START and not _full_scan_done_today():
         sched.add_job(_run, "date", run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5),
                       args=["full"], id="startup-full")
@@ -136,6 +191,9 @@ def main() -> None:
         if n:
             print(analysis.run(conn))
         conn.close()
+    elif cmd == "imports":
+        _wait_for_db()
+        _imports()
     elif cmd in ("full", "light"):
         _wait_for_db()
         _run(cmd)

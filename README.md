@@ -184,6 +184,22 @@ the last day:
   community), overall, per map and per country: servers, answering, with players, honest
   players, claimed players, Steam's count, queue and average reply time. `player_checks` is
   trimmed after 90 days; these rows are kept for ever, for busiest-hour and growth charts.
+- **Steam's own count** (`scan_runs.steam_total_players`, daily `steam_peak_players`). Steam's
+  DayZ-wide player figure at every check, to compare with the real players on visible servers.
+
+### History imports (daily at 11:23 UTC, and soon after start-up when there is work)
+
+- **BattleMetrics** (`battlemetrics.py`, table `bm_history`, `servers.bm_id / bm_rank /
+  bm_first_seen`). For servers our checks trust (score ≥ `BM_MIN_TRUST`, visible, had
+  players in the last 3 days), matched on IP and port from BattleMetrics' DayZ list: player
+  counts hourly for 30 days and daily for 180 days, and daily downtime for 90 days, imported
+  once per server. `bm_first_seen` is when BattleMetrics first saw the server. Works without
+  a token at 50 requests a minute; `BM_TOKEN` allows 250. For our own gap-filling and checks:
+  check BattleMetrics' terms before showing this data on the public site.
+- **Workshop change notes** (`workshop_history.py`, `mod_updates.source = 'changelog'`). Every
+  past update date for the top `CHANGELOG_TOP_MODS` (300) mods by servers using them, read
+  once from their public change-note pages at one page every 1.5 seconds. Only dates are
+  kept, not the notes.
 
 ## Deploy
 

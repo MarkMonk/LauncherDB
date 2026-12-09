@@ -268,6 +268,7 @@ async def full_scan() -> None:
                 farm_listings=sum(f.count for f in farm_map.values()),
                 excluded_listings=n_excluded,
             )
+            db.bump_steam_peak(conn, now.date(), total_players)
             removed = db.roll_up_old_checks(conn)
             if removed:
                 log.info("Removed %d player checks older than 90 days", removed)
@@ -276,7 +277,7 @@ async def full_scan() -> None:
                       servers_answered=answered, rules_decoded=decoded, dzsa_used=dzsa_used,
                       mods_fetched=len(items), steam_listings=len(listed_all),
                       farm_ips=len(farm_map), farm_listings=sum(f.count for f in farm_map.values()),
-                      excluded_listings=n_excluded)
+                      excluded_listings=n_excluded, steam_total_players=total_players)
         log.info("Full scan %d done", run_id)
         analyse(conn)
         after_check(conn, now)
@@ -303,12 +304,14 @@ async def light_check() -> None:
             _save_farms(conn, farm_map, samples, now)
             await _hosting(conn, client, results, farm_map)
             farm_listings = sum(f.count for f in farm_map.values())
+            total_players = await steam.get_current_players(client)
             db.save_daily_stats(conn, now.date(), farm_ips=len(farm_map), farm_listings=farm_listings,
                                 excluded_listings=n_excluded)
+            db.bump_steam_peak(conn, now.date(), total_players)
         db.finish_run(conn, run_id, servers_listed=len(listed), servers_queried=len(results),
                       servers_answered=answered, steam_listings=len(listed_all),
                       farm_ips=len(farm_map), farm_listings=farm_listings,
-                      excluded_listings=n_excluded)
+                      excluded_listings=n_excluded, steam_total_players=total_players)
         log.info("Light check %d done: %d listed, %d answered", run_id, len(listed), answered)
         analyse(conn)
         after_check(conn, now)
