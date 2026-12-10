@@ -1,0 +1,698 @@
+"""LauncherDB API: game servers and mods, for websites and launchers.
+
+Every endpoint except /v1/health needs a key (header X-API-Key, or ?key=). Keys are stored
+only as SHA-256 hashes (table api_keys, in the public schema, shared by all games):
+  free   visible servers, stats, mods and history: what any website or launcher needs
+  owner  everything, including trust reasons, hosting, duplicates, BattleMetrics figures,
+         hidden servers and key management (/v1/admin/...)
+The owner key comes from API_OWNER_KEY in the environment; more keys are made with
+POST /v1/admin/keys.
+
+Limits per key: per_minute and per_day (api_keys), counted in memory and saved to
+api_usage every minute. Answers carry an ETag; send it back in If-None-Match to get a
+304 when nothing changed (the data changes once per check, every 2 hours).
+
+Data comes from server_current (rebuilt after every check), check_totals and the daily
+tables of each game's schema (DayZ: public, Rust: rust).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import logging
+import math
+import os
+import secrets
+import threading
+import time
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+from pydantic import BaseModel, Field
+
+from . import config, restarts
+
+log = logging.getLogger(__name__)
+
+OWNER_KEY_ENV = "API_OWNER_KEY"
+CACHE_SECONDS = int(os.environ.get("API_CACHE_SECONDS", "60"))
+FREE_MIN_TRUST = int(os.environ.get("API_FREE_MIN_TRUST", "50"))
+MAX_LIMIT = 1000
+
+# ---------------------------------------------------------------- database pools
+
+_pools: dict[str, ConnectionPool] = {}
+
+
+def _pool(game: str) -> ConnectionPool:
+    if game not in _pools:
+        schema = config.GAMES[game]["schema"]
+        _pools[game] = ConnectionPool(
+            config.DATABASE_URL, min_size=1, max_size=int(os.environ.get("API_DB_CONNECTIONS", "6")),
+            kwargs={"options": f"-c search_path={schema}", "row_factory": dict_row, "autocommit": True},
+            open=True, name=f"api-{game}",
+        )
+    return _pools[game]
+
+
+def _rows(game: str, sql: str, params: dict | tuple | None = None) -> list[dict]:
+    with _pool(game).connection() as conn, conn.cursor() as cur:
+        cur.execute(sql, params)
+        return cur.fetchall() if cur.description else []
+
+
+def _one(game: str, sql: str, params=None) -> dict | None:
+    r = _rows(game, sql, params)
+    return r[0] if r else None
+
+
+# ---------------------------------------------------------------- keys and limits
+
+def hash_key(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def new_key() -> str:
+    return "ldb_" + secrets.token_urlsafe(24)
+
+
+class Key(BaseModel):
+    id: int
+    name: str
+    tier: str
+    per_minute: int
+    per_day: int
+
+
+class _Keys:
+    """Keys by hash, reloaded every minute; request counting and usage saving."""
+
+    def __init__(self):
+        self.by_hash: dict[str, Key] = {}
+        self.loaded = 0.0
+        self.lock = threading.Lock()
+        self.minute: dict[int, deque] = defaultdict(deque)
+        self.day: dict[tuple[int, dt.date], int] = {}
+        self.pending: dict[tuple[int, dt.date, str], int] = defaultdict(int)
+
+    def load(self, force: bool = False) -> None:
+        if not force and time.monotonic() - self.loaded < 60:
+            return
+        rows = _rows("dayz", """SELECT id, key_hash, name, tier, per_minute, per_day FROM public.api_keys
+                                WHERE revoked_at IS NULL""")
+        self.by_hash = {r["key_hash"]: Key(**{k: r[k] for k in Key.model_fields}) for r in rows}
+        self.loaded = time.monotonic()
+
+    def check(self, key: Key, endpoint: str) -> None:
+        now = time.monotonic()
+        today = dt.datetime.now(dt.timezone.utc).date()
+        with self.lock:
+            q = self.minute[key.id]
+            while q and now - q[0] > 60:
+                q.popleft()
+            if len(q) >= key.per_minute:
+                raise HTTPException(429, f"Rate limit: {key.per_minute} requests a minute", {"Retry-After": "60"})
+            if (key.id, today) not in self.day:
+                r = _one("dayz", "SELECT coalesce(sum(requests), 0) AS n FROM public.api_usage "
+                                 "WHERE key_id = %s AND date = %s", (key.id, today))
+                self.day[(key.id, today)] = int(r["n"]) if r else 0
+            if self.day[(key.id, today)] >= key.per_day:
+                raise HTTPException(429, f"Daily limit: {key.per_day} requests (resets 00:00 UTC)")
+            q.append(now)
+            self.day[(key.id, today)] += 1
+            self.pending[(key.id, today, endpoint)] += 1
+
+    def flush(self) -> None:
+        with self.lock:
+            pending, self.pending = self.pending, defaultdict(int)
+        if not pending:
+            return
+        with _pool("dayz").connection() as conn, conn.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO public.api_usage (key_id, date, endpoint, requests) VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (key_id, date, endpoint) DO UPDATE
+                   SET requests = public.api_usage.requests + EXCLUDED.requests""",
+                [(k, d, e, n) for (k, d, e), n in pending.items()],
+            )
+            cur.executemany("UPDATE public.api_keys SET last_used_at = now() WHERE id = %s",
+                            [(k,) for k in {k for k, _d, _e in pending}])
+
+
+KEYS = _Keys()
+
+
+def ensure_owner_key() -> None:
+    """Register API_OWNER_KEY (from the environment) as the owner key."""
+    key = os.environ.get(OWNER_KEY_ENV, "").strip()
+    if not key:
+        log.warning("%s is not set: no owner key; free keys only", OWNER_KEY_ENV)
+        return
+    with _pool("dayz").connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO public.api_keys (key_hash, key_prefix, name, tier, per_minute, per_day)
+               VALUES (%s, %s, 'owner (API_OWNER_KEY)', 'owner', 600, 1000000)
+               ON CONFLICT (key_hash) DO UPDATE SET tier = 'owner', revoked_at = NULL""",
+            (hash_key(key), key[:8]),
+        )
+
+
+def _route_name(request: Request) -> str:
+    route = request.scope.get("route")
+    return getattr(route, "path", request.url.path)
+
+
+def require_key(request: Request) -> Key:
+    raw = request.headers.get("x-api-key") or request.query_params.get("key")
+    if not raw:
+        raise HTTPException(401, "API key needed: send it in the X-API-Key header")
+    KEYS.load()
+    key = KEYS.by_hash.get(hash_key(raw.strip()))
+    if key is None:
+        KEYS.load(force=True)        # a key made in the last minute
+        key = KEYS.by_hash.get(hash_key(raw.strip()))
+    if key is None:
+        raise HTTPException(401, "Unknown or revoked API key")
+    KEYS.check(key, _route_name(request))
+    request.state.key = key
+    return key
+
+
+def require_owner(key: Key = Depends(require_key)) -> Key:
+    if key.tier != "owner":
+        raise HTTPException(403, "Owner key needed")
+    return key
+
+
+def _game(game: str) -> str:
+    g = game.lower()
+    if g not in config.GAMES:
+        raise HTTPException(404, f"Unknown game {game!r}; games: {', '.join(config.GAMES)}")
+    return g
+
+
+# ---------------------------------------------------------------- answers, caching, ETags
+
+_cache: dict[str, tuple[float, bytes]] = {}
+_cache_lock = threading.Lock()
+
+
+def _json_default(v: Any):
+    if isinstance(v, (dt.datetime, dt.date)):
+        return v.isoformat()
+    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+        return None
+    return str(v)
+
+
+def answer(request: Request, build, *, cache: bool = True) -> Response:
+    """JSON answer with an ETag; 304 when the client already has it. Cached CACHE_SECONDS."""
+    key: Key = request.state.key
+    ck = f"{key.tier}|{request.url.path}|{sorted(request.query_params.multi_items())}"
+    body = None
+    if cache:
+        with _cache_lock:
+            hit = _cache.get(ck)
+            if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
+                body = hit[1]
+    if body is None:
+        body = json.dumps(build(), default=_json_default, separators=(",", ":")).encode()
+        if cache:
+            with _cache_lock:
+                if len(_cache) > 5000:
+                    _cache.clear()
+                _cache[ck] = (time.monotonic(), body)
+    etag = '"' + hashlib.sha1(body).hexdigest()[:20] + '"'
+    headers = {"ETag": etag, "Cache-Control": f"private, max-age={CACHE_SECONDS}"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
+
+
+# ---------------------------------------------------------------- server rows
+
+def _hhmm(minutes: int | None) -> str | None:
+    return None if minutes is None else f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def server_out(r: dict, now: dt.datetime) -> dict:
+    nxt = None
+    if r.get("restart_every_min") and r.get("restart_at_min") is not None:
+        nxt = restarts.next_restart(r["restart_every_min"], r["restart_at_min"], now)
+    return {
+        "id": r["server_id"],
+        "name": r["name"],
+        "address": f"{r['ip']}:{r['game_port'] or r['query_port']}",
+        "ip": str(r["ip"]),
+        "game_port": r["game_port"],
+        "query_port": r["query_port"],
+        "map": r["map"],
+        "online": r["online"],
+        "players": r["players"],
+        "max_players": r["max_players"],
+        "queue": r["queue"],
+        "official": r["official"],
+        "modded": r["modded"],
+        "perspective": r["perspective"],
+        "password": r["password"],
+        "country": r["country"],
+        "version": r["version"],
+        "tags": r["tags"] or [],
+        "trust_score": r["trust_score"],
+        "mods": r["mods"],
+        "wipe": {"date": r["wipe_date"], "at": r["wiped_at"]},
+        "restart": {"every_minutes": r["restart_every_min"], "first_utc": _hhmm(r["restart_at_min"]),
+                    "next_at": nxt},
+        "discord": r["discord"],
+        "first_seen": r["first_seen"],
+        "reply_ms": r["rtt_ms"],
+        "peak_today": r["peak_today"],
+        "players_avg_7d": None if r["players_avg_7d"] is None else round(r["players_avg_7d"], 1),
+        "checked_at": r["checked_at"],
+    }
+
+
+SORTS = {
+    "players": "players DESC NULLS LAST, server_id",
+    "name": "lower(name), server_id",
+    "trust": "trust_score DESC NULLS LAST, players DESC NULLS LAST",
+    "wipe": "coalesce(wiped_at, wipe_date::timestamptz) DESC NULLS LAST, players DESC NULLS LAST",
+    "new": "first_seen DESC, server_id",
+    "queue": "queue DESC NULLS LAST, players DESC NULLS LAST",
+}
+
+
+# ---------------------------------------------------------------- app
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    for g in config.GAMES:
+        _pool(g)
+    ensure_owner_key()
+    KEYS.load(force=True)
+    stop = threading.Event()
+
+    def flusher():
+        while not stop.wait(60):
+            try:
+                KEYS.flush()
+            except Exception:  # noqa: BLE001
+                log.exception("Saving API usage failed")
+
+    t = threading.Thread(target=flusher, daemon=True)
+    t.start()
+    yield
+    stop.set()
+    try:
+        KEYS.flush()
+    finally:
+        for p in _pools.values():
+            p.close()
+        _pools.clear()
+
+
+app = FastAPI(
+    title="LauncherDB API",
+    version="1.0",
+    description=(
+        "Game servers (DayZ, Rust) and DayZ mods, checked every 2 hours, with fake, farm and duplicate "
+        "listings removed and honest player counts. Send your key in the `X-API-Key` header. "
+        "Answers carry an ETag: send it back in `If-None-Match` and you get 304 when nothing changed."
+    ),
+    lifespan=lifespan,
+)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"],
+                   allow_headers=["X-API-Key", "If-None-Match"], expose_headers=["ETag"])
+
+
+@app.exception_handler(HTTPException)
+async def _http_error(request: Request, exc: HTTPException):
+    return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+
+
+@app.get("/v1/health", tags=["general"])
+def health():
+    out = {"ok": True, "games": {}}
+    for g in config.GAMES:
+        try:
+            r = _one(g, "SELECT max(checked_at) AS last_check FROM server_current")
+            out["games"][g] = {"last_check": r["last_check"] if r else None}
+        except Exception:  # noqa: BLE001
+            out["ok"] = False
+            out["games"][g] = {"error": "database unavailable"}
+    return JSONResponse(json.loads(json.dumps(out, default=_json_default)), status_code=200 if out["ok"] else 503)
+
+
+@app.get("/v1/games", tags=["general"])
+def games(request: Request, key: Key = Depends(require_key)):
+    def build():
+        out = []
+        for g, info in config.GAMES.items():
+            r = _one(g, """SELECT max(checked_at) AS last_check, count(*) AS servers,
+                                  count(*) FILTER (WHERE players > 0) AS servers_with_players,
+                                  coalesce(sum(players), 0) AS players
+                           FROM server_current""") or {}
+            out.append({"game": g, "name": info["name"], **r})
+        return {"games": out}
+    return answer(request, build)
+
+
+@app.get("/v1/{game}/servers", tags=["servers"])
+def servers(
+    request: Request,
+    game: str,
+    key: Key = Depends(require_key),
+    search: str | None = Query(None, description="Part of the server name"),
+    map: str | None = Query(None, description="Map, as shown (e.g. Chernarus, Procedural Map)"),
+    country: str | None = Query(None, description="Two-letter country code"),
+    official: bool | None = None,
+    modded: bool | None = None,
+    perspective: str | None = Query(None, description="1PP or 3PP (DayZ)"),
+    tag: str | None = Query(None, description="Has this tag (e.g. weekly, pve, battleye)"),
+    online: bool | None = None,
+    min_players: int | None = Query(None, ge=0),
+    min_trust: int | None = Query(None, ge=0, le=100, description=f"Default {FREE_MIN_TRUST}"),
+    sort: str = Query("players", description=", ".join(SORTS)),
+    limit: int = Query(100, ge=1, le=MAX_LIMIT),
+    offset: int = Query(0, ge=0),
+):
+    g = _game(game)
+    if sort not in SORTS:
+        raise HTTPException(400, f"sort must be one of: {', '.join(SORTS)}")
+    where, p = ["trust_score >= %(min_trust)s"], {"min_trust": FREE_MIN_TRUST if min_trust is None else min_trust}
+    if search:
+        where.append("name ILIKE %(search)s")
+        p["search"] = f"%{search}%"
+    if map:
+        where.append("lower(map) = lower(%(map)s)")
+        p["map"] = map
+    if country:
+        where.append("country = upper(%(country)s)")
+        p["country"] = country
+    for name, val in (("official", official), ("modded", modded), ("online", online)):
+        if val is not None:
+            where.append(f"{name} = %({name})s")
+            p[name] = val
+    if perspective:
+        where.append("perspective = upper(%(perspective)s)")
+        p["perspective"] = perspective
+    if tag:
+        where.append("%(tag)s = ANY(tags)")
+        p["tag"] = tag
+    if min_players is not None:
+        where.append("players >= %(min_players)s")
+        p["min_players"] = min_players
+    sql_where = " AND ".join(where)
+
+    def build():
+        now = dt.datetime.now(dt.timezone.utc)
+        total = _one(g, f"SELECT count(*) AS n, max(checked_at) AS t FROM server_current WHERE {sql_where}", p)
+        rows = _rows(g, f"SELECT * FROM server_current WHERE {sql_where} ORDER BY {SORTS[sort]} "
+                        f"LIMIT %(limit)s OFFSET %(offset)s", {**p, "limit": limit, "offset": offset})
+        return {"game": g, "checked_at": total["t"], "total": total["n"], "limit": limit, "offset": offset,
+                "servers": [server_out(r, now) for r in rows]}
+    return answer(request, build)
+
+
+def _server_or_404(g: str, sid: int, key: Key) -> dict:
+    r = _one(g, "SELECT * FROM server_current WHERE server_id = %s", (sid,))
+    if r is None and key.tier == "owner":     # the owner can look at hidden servers too
+        r = _one(g, """SELECT s.id AS server_id, NULL::timestamptz AS checked_at, s.current_name AS name, s.ip,
+                              s.game_port, s.query_port, coalesce(s.map_name, s.map) AS map, s.version,
+                              false AS online, NULL::int AS players, NULL::int AS max_players, NULL::int AS queue,
+                              s.is_official AS official, NULL::bool AS modded, NULL::text AS perspective,
+                              NULL::bool AS password, NULL::text AS country, s.tags, s.trust_score,
+                              s.wipe_date, s.wiped_at, s.restart_every_min, s.restart_at_min, s.discord,
+                              s.first_seen, NULL::smallint AS rtt_ms, NULL::int AS mods,
+                              NULL::int AS peak_today, NULL::real AS players_avg_7d
+                       FROM servers s WHERE s.id = %s""", (sid,))
+    if r is None:
+        raise HTTPException(404, "No such visible server")
+    return r
+
+
+@app.get("/v1/{game}/servers/{server_id}", tags=["servers"])
+def server(request: Request, game: str, server_id: int, key: Key = Depends(require_key)):
+    g = _game(game)
+
+    def build():
+        now = dt.datetime.now(dt.timezone.utc)
+        out = server_out(_server_or_404(g, server_id, key), now)
+        if config.GAMES[g]["schema"] == "public":    # DayZ: the mod list, in load order
+            out["mod_list"] = _rows(g, """
+                SELECT m.workshop_id AS id, coalesce(m.title, m.name_on_servers) AS title, sm.load_order,
+                       m.file_size, m.updated_at
+                FROM server_mods sm JOIN mods m ON m.workshop_id = sm.mod_id
+                WHERE sm.server_id = %s AND sm.date = (SELECT max(date) FROM server_mods WHERE server_id = %s)
+                ORDER BY sm.load_order""", (server_id, server_id))
+        out["names"] = _rows(g, """SELECT name, first_seen, last_seen FROM server_names WHERE server_id = %s
+                                   ORDER BY last_seen DESC LIMIT 10""", (server_id,))
+        if key.tier == "owner":
+            out["owner"] = _owner_details(g, server_id)
+        return out
+    return answer(request, build)
+
+
+def _owner_details(g: str, sid: int) -> dict:
+    s = _one(g, """SELECT s.trust_reasons, s.excluded, s.override, s.main_server_id, s.fingerprint,
+                          s.bm_id, s.bm_rank, s.bm_first_seen, s.steam_id,
+                          i.asn, i.as_name, i.as_domain, i.provider, i.provider_kind, i.ptr, i.block_handle
+                   FROM servers s LEFT JOIN ip_info i ON i.ip = s.ip WHERE s.id = %s""", (sid,))
+    links = _rows(g, """SELECT server_id, main_server_id, method, confidence FROM server_links
+                        WHERE server_id = %s OR main_server_id = %s""", (sid, sid))
+    recent = _rows(g, """SELECT checked_at, online, steam_players, a2s_players, list_count, list_verdict, queue, rtt_ms
+                         FROM player_checks WHERE server_id = %s ORDER BY checked_at DESC LIMIT 12""", (sid,))
+    rs = _rows(g, """SELECT restarted_at, kind FROM server_restarts WHERE server_id = %s
+                     ORDER BY restarted_at DESC LIMIT 20""", (sid,))
+    return {**(s or {}), "duplicate_links": links, "recent_checks": recent, "recent_restarts": rs}
+
+
+@app.get("/v1/{game}/servers/{server_id}/history", tags=["servers"])
+def server_history(request: Request, game: str, server_id: int, key: Key = Depends(require_key),
+                   days: int = Query(30, ge=1, le=365),
+                   resolution: str = Query("day", description="day, or check (every check, up to 14 days)")):
+    g = _game(game)
+    _server_or_404(g, server_id, key)
+
+    def build():
+        if resolution == "check":
+            rows = _rows(g, """
+                SELECT checked_at AS at, online,
+                       CASE WHEN list_verdict = 'confirmed' THEN a2s_players
+                            ELSE LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players)) END
+                           AS players,
+                       max_players, queue
+                FROM player_checks WHERE server_id = %s AND checked_at > now() - make_interval(days => %s)
+                ORDER BY checked_at""", (server_id, min(days, 14)))
+        elif resolution == "day":
+            rows = _rows(g, """
+                SELECT date, players_peak AS peak, round(players_sum::numeric / nullif(checks, 0), 1) AS average,
+                       max_players, queue_peak, round(answered_checks::numeric / nullif(checks, 0), 2) AS uptime,
+                       name, map_name AS map, version
+                FROM server_snapshots WHERE server_id = %s AND date > current_date - %s ORDER BY date""",
+                (server_id, days))
+        else:
+            raise HTTPException(400, "resolution must be day or check")
+        return {"game": g, "server_id": server_id, "resolution": resolution, "points": rows}
+    return answer(request, build)
+
+
+@app.get("/v1/{game}/stats", tags=["stats"])
+def stats(request: Request, game: str, key: Key = Depends(require_key)):
+    g = _game(game)
+
+    def build():
+        last = _one(g, "SELECT max(checked_at) AS t FROM check_totals")
+        t = last["t"] if last else None
+        kinds = _rows(g, """SELECT kind, servers, answered, with_players, players, queued FROM check_totals
+                            WHERE checked_at = %s AND dim = 'all' ORDER BY players DESC""", (t,))
+        maps = _rows(g, """SELECT value AS map, sum(servers) AS servers, sum(with_players) AS with_players,
+                                  sum(players) AS players
+                           FROM check_totals WHERE checked_at = %s AND dim = 'map'
+                           GROUP BY value ORDER BY 4 DESC LIMIT 25""", (t,))
+        countries = _rows(g, """SELECT value AS country, sum(servers) AS servers, sum(players) AS players
+                                FROM check_totals WHERE checked_at = %s AND dim = 'country'
+                                GROUP BY value ORDER BY 3 DESC LIMIT 25""", (t,))
+        steam = _one(g, """SELECT steam_total_players FROM scan_runs WHERE steam_total_players IS NOT NULL
+                           ORDER BY id DESC LIMIT 1""")
+        peak = _one(g, """SELECT checked_at, sum(players) AS players FROM check_totals
+                          WHERE dim = 'all' AND checked_at > now() - interval '24 hours'
+                          GROUP BY 1 ORDER BY 2 DESC LIMIT 1""")
+        return {
+            "game": g, "checked_at": t,
+            "players": sum(k["players"] for k in kinds), "servers": sum(k["servers"] for k in kinds),
+            "servers_with_players": sum(k["with_players"] for k in kinds),
+            "steam_total_players": steam["steam_total_players"] if steam else None,
+            "peak_24h": peak, "by_kind": kinds, "by_map": maps, "by_country": countries,
+        }
+    return answer(request, build)
+
+
+@app.get("/v1/{game}/stats/history", tags=["stats"])
+def stats_history(request: Request, game: str, key: Key = Depends(require_key),
+                  days: int = Query(7, ge=1, le=3650)):
+    g = _game(game)
+
+    def build():
+        rows = _rows(g, """
+            SELECT checked_at AS at, sum(players) AS players, sum(players) FILTER (WHERE kind = 'official') AS official,
+                   sum(servers) AS servers, sum(with_players) AS servers_with_players, sum(queued) AS queued
+            FROM check_totals WHERE dim = 'all' AND checked_at > now() - make_interval(days => %s)
+            GROUP BY 1 ORDER BY 1""", (days,))
+        return {"game": g, "days": days, "points": rows}
+    return answer(request, build)
+
+
+def _dayz_only(game: str) -> str:
+    g = _game(game)
+    if config.GAMES[g]["schema"] != "public":
+        raise HTTPException(404, "Mods are tracked for DayZ only")
+    return g
+
+
+MOD_SORTS = {"servers": "servers DESC, players DESC", "players": "players DESC, servers DESC",
+             "subscribers": "subscribers DESC NULLS LAST", "updated": "updated_at DESC NULLS LAST"}
+
+
+@app.get("/v1/{game}/mods", tags=["mods"])
+def mods(request: Request, game: str, key: Key = Depends(require_key),
+         search: str | None = None, sort: str = Query("servers", description=", ".join(MOD_SORTS)),
+         limit: int = Query(100, ge=1, le=MAX_LIMIT), offset: int = Query(0, ge=0)):
+    g = _dayz_only(game)
+    if sort not in MOD_SORTS:
+        raise HTTPException(400, f"sort must be one of: {', '.join(MOD_SORTS)}")
+
+    def build():
+        p = {"search": f"%{search}%" if search else None, "limit": limit, "offset": offset}
+        rows = _rows(g, f"""
+            WITH used AS (
+                SELECT sm.mod_id, count(*) AS servers, coalesce(sum(c.players), 0) AS players
+                FROM server_mods sm JOIN server_current c ON c.server_id = sm.server_id
+                WHERE sm.date = (SELECT max(date) FROM server_mods) GROUP BY sm.mod_id
+            )
+            SELECT m.workshop_id AS id, coalesce(m.title, m.name_on_servers) AS title, m.subscribers,
+                   m.updated_at, m.file_size, m.status, u.servers, u.players,
+                   count(*) OVER () AS total
+            FROM used u JOIN mods m ON m.workshop_id = u.mod_id
+            WHERE %(search)s::text IS NULL OR coalesce(m.title, m.name_on_servers) ILIKE %(search)s
+            ORDER BY {MOD_SORTS[sort]} LIMIT %(limit)s OFFSET %(offset)s""", p)
+        total = rows[0]["total"] if rows else 0
+        for r in rows:
+            r.pop("total", None)
+            r["workshop_url"] = f"https://steamcommunity.com/sharedfiles/filedetails/?id={r['id']}"
+        return {"game": g, "total": total, "limit": limit, "offset": offset, "mods": rows}
+    return answer(request, build)
+
+
+@app.get("/v1/{game}/mods/{mod_id}", tags=["mods"])
+def mod(request: Request, game: str, mod_id: int, key: Key = Depends(require_key)):
+    g = _dayz_only(game)
+
+    def build():
+        m = _one(g, """SELECT workshop_id AS id, coalesce(title, name_on_servers) AS title, author_steam_id,
+                              tags, file_size, created_at, updated_at, subscribers, lifetime_subscribers,
+                              favourites, views, status
+                       FROM mods WHERE workshop_id = %s""", (mod_id,))
+        if m is None:
+            raise HTTPException(404, "No such mod")
+        m["workshop_url"] = f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_id}"
+        m["servers"] = _rows(g, """
+            SELECT c.server_id AS id, c.name, c.map, c.players, c.max_players, c.country
+            FROM server_mods sm JOIN server_current c ON c.server_id = sm.server_id
+            WHERE sm.mod_id = %s AND sm.date = (SELECT max(date) FROM server_mods)
+            ORDER BY c.players DESC NULLS LAST LIMIT 100""", (mod_id,))
+        m["updates"] = [r["updated_at"] for r in _rows(
+            g, "SELECT updated_at FROM mod_updates WHERE mod_id = %s ORDER BY updated_at DESC LIMIT 200", (mod_id,))]
+        m["subscribers_by_day"] = _rows(
+            g, "SELECT date, subscribers FROM mod_daily WHERE mod_id = %s ORDER BY date DESC LIMIT 365", (mod_id,))
+        return m
+    return answer(request, build)
+
+
+# ---------------------------------------------------------------- owner only
+
+class NewKey(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    contact: str | None = Field(None, max_length=200)
+    tier: str = Field("free", pattern="^(free|owner)$")
+    per_minute: int = Field(60, ge=1, le=100000)
+    per_day: int = Field(10000, ge=1, le=100000000)
+
+
+@app.post("/v1/admin/keys", tags=["owner"])
+def create_key(body: NewKey, key: Key = Depends(require_owner)):
+    raw = new_key()
+    r = _one("dayz", """INSERT INTO public.api_keys (key_hash, key_prefix, name, contact, tier, per_minute, per_day)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id, created_at""",
+             (hash_key(raw), raw[:8], body.name, body.contact, body.tier, body.per_minute, body.per_day))
+    KEYS.load(force=True)
+    return {"id": r["id"], "key": raw, "name": body.name, "tier": body.tier, "per_minute": body.per_minute,
+            "per_day": body.per_day, "created_at": r["created_at"].isoformat(),
+            "note": "This is the only time the key is shown. Only its hash is stored."}
+
+
+@app.get("/v1/admin/keys", tags=["owner"])
+def list_keys(key: Key = Depends(require_owner)):
+    rows = _rows("dayz", """
+        SELECT k.id, k.key_prefix, k.name, k.contact, k.tier, k.per_minute, k.per_day, k.created_at,
+               k.revoked_at, k.last_used_at,
+               (SELECT coalesce(sum(requests), 0) FROM public.api_usage u
+                WHERE u.key_id = k.id AND u.date = current_date) AS requests_today
+        FROM public.api_keys k ORDER BY k.id""")
+    return JSONResponse(json.loads(json.dumps({"keys": rows}, default=_json_default)))
+
+
+@app.delete("/v1/admin/keys/{key_id}", tags=["owner"])
+def revoke_key(key_id: int, key: Key = Depends(require_owner)):
+    if key_id == key.id:
+        raise HTTPException(400, "That is the key you are using")
+    r = _one("dayz", "UPDATE public.api_keys SET revoked_at = now() WHERE id = %s AND revoked_at IS NULL "
+                     "RETURNING id", (key_id,))
+    if r is None:
+        raise HTTPException(404, "No such active key")
+    KEYS.load(force=True)
+    return {"revoked": key_id}
+
+
+@app.get("/v1/admin/usage", tags=["owner"])
+def usage(key: Key = Depends(require_owner), days: int = Query(7, ge=1, le=365)):
+    rows = _rows("dayz", """
+        SELECT u.date, k.id AS key_id, k.name, u.endpoint, u.requests
+        FROM public.api_usage u JOIN public.api_keys k ON k.id = u.key_id
+        WHERE u.date > current_date - %s ORDER BY u.date DESC, u.requests DESC""", (days,))
+    return JSONResponse(json.loads(json.dumps({"usage": rows}, default=_json_default)))
+
+
+@app.get("/v1/{game}/admin/networks", tags=["owner"])
+def fake_networks(request: Request, game: str, key: Key = Depends(require_owner)):
+    g = _game(game)
+    return answer(request, lambda: {"game": g, "networks": _rows(
+        g, "SELECT * FROM fake_networks ORDER BY servers DESC NULLS LAST LIMIT 200")})
+
+
+@app.get("/v1/{game}/admin/providers", tags=["owner"])
+def providers(request: Request, game: str, key: Key = Depends(require_owner)):
+    g = _game(game)
+    return answer(request, lambda: {"game": g, "providers": _rows(g, """
+        SELECT coalesce(i.provider, 'Other: ' || coalesce(i.as_name, '?')) AS provider, i.provider_kind AS kind,
+               count(*) AS servers, coalesce(sum(c.players), 0) AS players
+        FROM server_current c LEFT JOIN ip_info i ON i.ip = c.ip
+        GROUP BY 1, 2 ORDER BY 4 DESC LIMIT 100""")})
+
+
+def main() -> None:
+    import uvicorn
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("API_PORT", "8080")),
+                proxy_headers=True, forwarded_allow_ips="*", log_level="info", access_log=False)
+
+
+if __name__ == "__main__":
+    main()

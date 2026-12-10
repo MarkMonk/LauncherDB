@@ -4,7 +4,7 @@ A free daily database of game servers (DayZ and its mods; Rust since 10 Dec 2026
 duplicate servers filtered out.
 
 Phases 1 and 2 are built: the scanner, the database, duplicate detection and the trust score.
-The API and the public stats website come next.
+Phase 3 has started: the API is live (below); the public stats website comes next.
 
 ## What runs
 
@@ -246,6 +246,42 @@ the last day:
   every 30 seconds, waits 10 minutes after a refusal, and stops after 150 pages a run; the
   top 300 take a day or two. Only dates are
   kept, not the notes.
+
+## API (`launcherdb/api.py`, service `api`)
+
+Read-only JSON for websites and launchers, every game in one service. Interactive docs at
+`/docs` (OpenAPI at `/openapi.json`). Until the domain and HTTPS are set up it answers on the
+VPS's port 80 over plain HTTP, so treat keys sent there as test keys.
+
+- **Keys.** Every endpoint except `/v1/health` needs a key in the `X-API-Key` header (or
+  `?key=`). Only a SHA-256 of each key is stored (`api_keys`). `free` keys see visible servers,
+  stats, mods and history; the `owner` key (from `API_OWNER_KEY`) also sees trust reasons,
+  hosting, duplicates, recent checks and restarts, BattleMetrics figures and hidden servers,
+  and manages keys. Make a key: `POST /v1/admin/keys {"name": "...", "per_minute": 60,
+  "per_day": 10000}`; the key is shown once. Revoke: `DELETE /v1/admin/keys/{id}`.
+- **Limits.** Per key per minute and per day; usage is saved to `api_usage` every minute.
+- **Caching.** Answers are cached 60 s and carry an `ETag`; send it in `If-None-Match` to get
+  `304 Not Modified`. Data changes once per check (every 2 hours).
+- **Data.** `server_current` (each game's schema) holds every visible server as of the latest
+  check with its honest player count, rebuilt after every check: the API never searches
+  `player_checks` for the list. Visible = not a farm listing, fake network, excluded name,
+  duplicate or overridden fake. Free keys get servers with trust ≥ 50 unless they ask for
+  `min_trust`.
+
+| Endpoint | What it returns |
+| --- | --- |
+| `GET /v1/health` | No key. Up, and the last check per game. |
+| `GET /v1/games` | Games with servers and players now. |
+| `GET /v1/{game}/servers` | Servers. Filters: `search`, `map`, `country`, `official`, `modded`, `perspective`, `tag`, `online`, `min_players`, `min_trust`; `sort` = players / name / trust / wipe / new / queue; `limit` (≤ 1000), `offset`. |
+| `GET /v1/{game}/servers/{id}` | One server: address, players, queue, tags, wipe, restart schedule and next restart, names it has used; DayZ mod list in load order. Owner: trust reasons, hosting, duplicates, recent checks. |
+| `GET /v1/{game}/servers/{id}/history` | `resolution=day` (peak, average, uptime per day, up to 365 days) or `check` (every check, 14 days). |
+| `GET /v1/{game}/stats` | Players and servers now, by kind, map and country; Steam's total; the 24-hour peak. |
+| `GET /v1/{game}/stats/history` | Totals at every check, `days` back (kept permanently). |
+| `GET /v1/dayz/mods`, `/v1/dayz/mods/{id}` | Mods by servers / players / subscribers / last update; one mod with the servers using it, its update dates and subscribers by day. |
+| `GET/POST/DELETE /v1/admin/keys`, `GET /v1/admin/usage` | Owner: keys and usage. |
+| `GET /v1/{game}/admin/networks`, `/providers` | Owner: flagged fake networks, hosting providers. |
+
+`{game}` is `dayz` or `rust`.
 
 ## Deploy
 

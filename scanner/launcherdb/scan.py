@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, names, networks,
-               playerlist, rdap, restarts, rust_tags, steam, totals)
+               playerlist, rdap, restarts, rust_tags, steam, totals, current)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -171,6 +171,12 @@ def after_check(conn, checked_at: dt.datetime) -> None:
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Check totals failed")
+    try:
+        n = current.refresh(conn, checked_at)
+        log.info("Current state rebuilt for the API: %d servers", n)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Current state refresh failed")
 
 
 def analyse(conn) -> None:

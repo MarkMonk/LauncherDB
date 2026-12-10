@@ -1,0 +1,138 @@
+"""The API against a test database (TEST_DATABASE_URL), DayZ and Rust."""
+import datetime as dt
+import os
+
+import pytest
+
+URL = os.environ.get("TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL not set")
+OWNER = "ldb_owner-test-key-0123456789"
+
+
+@pytest.fixture
+def client(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from launcherdb import a2s, api, config, current, db, steam
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "DATABASE_URL", URL)
+    monkeypatch.setenv("API_OWNER_KEY", OWNER)
+    c = db.connect()
+    with c.cursor() as cur:
+        cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS rust CASCADE;")
+    c.commit()
+    db.init_schema(c)
+
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    rows = []
+    for i, (name, mp, players, kw) in enumerate([
+        ("Busy Chernarus | discord.gg/busy | WIPE 05.12", "chernarusplus", 50, "battleye,privHive,mod,lqs3"),
+        ("Quiet Livonia", "enoch", 2, "battleye,privHive"),
+        ("Official DE 0123", "chernarusplus", 30, "battleye,no3rd"),
+    ]):
+        ls = steam.ListedServer(f"10.0.0.{i + 1}", 27016, 2302, str(i), name, mp, "1.30", players, 60, kw)
+        info = a2s.ServerInfo(name, mp, "dayz", "DayZ", 0, players, 60, 0, "d", "l", False, True, "1.30",
+                              game_port=2302, keywords=kw, rtt_ms=20)
+        mods = [(1559212036, "CF"), (1564026768, "Community-Online-Tools")] if i == 0 else None
+        rows.append(Result(ls, info, mods, "a2s" if mods else None))
+    _write_results(c, rows, now, with_mods=True)
+    with c.cursor() as cur:   # pretend phase 2 scored them
+        cur.execute("UPDATE servers SET trust_score = CASE WHEN current_name LIKE 'Quiet%%' THEN 40 ELSE 95 END")
+        cur.execute("""INSERT INTO check_totals (checked_at, kind, dim, value, servers, answered, with_players,
+                                                 players, claimed_players, steam_players, queued)
+                       VALUES (%s, 'community', 'all', '', 2, 2, 2, 52, 52, 52, 3),
+                              (%s, 'official', 'all', '', 1, 1, 1, 30, 30, 30, 0),
+                              (%s, 'community', 'map', 'Chernarus', 1, 1, 1, 50, 50, 50, 3)""", (now, now, now))
+    c.commit()
+    assert current.refresh(c) == 3
+    # an empty Rust schema
+    monkeypatch.setattr(config, "DB_SCHEMA", "rust")
+    rc = db.connect()
+    db.init_schema(rc)
+    rc.close()
+    monkeypatch.setattr(config, "DB_SCHEMA", "public")
+    c.close()
+
+    api.KEYS.__init__()
+    api._cache.clear()
+    with TestClient(api.app) as tc:
+        yield tc
+
+
+def H(key=OWNER):
+    return {"X-API-Key": key}
+
+
+def test_keys_are_required_and_checked(client):
+    assert client.get("/v1/health").json()["ok"] is True
+    r = client.get("/v1/dayz/servers")
+    assert r.status_code == 401 and "API key" in r.json()["error"]
+    assert client.get("/v1/dayz/servers", headers=H("ldb_nope")).status_code == 401
+    assert client.get("/v1/dayz/servers", params={"key": OWNER}).status_code == 200   # ?key= works too
+
+
+def test_servers_list_filters_sorts_and_etag(client):
+    r = client.get("/v1/dayz/servers", headers=H())
+    body = r.json()
+    assert body["total"] == 2                                     # trust 40 is below the default 50
+    assert [s["players"] for s in body["servers"]] == [50, 30]
+    s = body["servers"][0]
+    assert s["address"] == "10.0.0.1:2302" and s["map"] == "Chernarus" and s["mods"] == 2
+    assert s["discord"] == "discord.gg/busy" and s["queue"] == 3
+    assert client.get("/v1/dayz/servers", headers=H(), params={"min_trust": 0}).json()["total"] == 3
+    assert client.get("/v1/dayz/servers", headers=H(), params={"official": True}).json()["total"] == 1
+    assert client.get("/v1/dayz/servers", headers=H(), params={"search": "busy"}).json()["total"] == 1
+    assert client.get("/v1/dayz/servers", headers=H(), params={"map": "chernarus"}).json()["total"] == 2
+    assert client.get("/v1/dayz/servers", headers=H(), params={"sort": "bogus"}).status_code == 400
+    # the same answer again: 304 with the ETag
+    etag = r.headers["etag"]
+    r2 = client.get("/v1/dayz/servers", headers={**H(), "If-None-Match": etag})
+    assert r2.status_code == 304
+
+
+def test_server_detail_free_and_owner(client):
+    from launcherdb import api
+    sid = client.get("/v1/dayz/servers", headers=H()).json()["servers"][0]["id"]
+    made = client.post("/v1/admin/keys", headers=H(), json={"name": "test site", "per_minute": 3})
+    assert made.status_code == 200
+    free = made.json()["key"]
+    assert free.startswith("ldb_")
+    d = client.get(f"/v1/dayz/servers/{sid}", headers=H(free)).json()
+    assert [m["title"] for m in d["mod_list"]] == ["CF", "Community-Online-Tools"]
+    assert "owner" not in d                                        # free keys see public data only
+    assert "trust_reasons" in client.get(f"/v1/dayz/servers/{sid}", headers=H()).json()["owner"]
+    assert client.get("/v1/admin/keys", headers=H(free)).status_code == 403
+    assert client.get("/v1/dayz/servers/999999", headers=H(free)).status_code == 404
+    # per-minute limit (3): the fourth request is refused
+    client.get("/v1/games", headers=H(free))
+    assert client.get("/v1/games", headers=H(free)).status_code == 429
+    api.KEYS.flush()
+    used = client.get("/v1/admin/keys", headers=H()).json()["keys"]
+    assert any(k["name"] == "test site" and k["requests_today"] == 3 for k in used)
+    # revoke
+    kid = made.json()["id"]
+    assert client.delete(f"/v1/admin/keys/{kid}", headers=H()).status_code == 200
+    api.KEYS.minute.clear()
+    assert client.get("/v1/games", headers=H(free)).status_code == 401
+
+
+def test_history_stats_mods_and_rust(client):
+    sid = client.get("/v1/dayz/servers", headers=H()).json()["servers"][0]["id"]
+    h = client.get(f"/v1/dayz/servers/{sid}/history", headers=H()).json()
+    assert h["points"][0]["peak"] == 50
+    assert client.get(f"/v1/dayz/servers/{sid}/history", headers=H(), params={"resolution": "check"}).json()[
+        "points"][0]["players"] == 50
+    st = client.get("/v1/dayz/stats", headers=H()).json()
+    assert st["players"] == 82 and st["by_map"][0]["map"] == "Chernarus"
+    assert len(client.get("/v1/dayz/stats/history", headers=H()).json()["points"]) == 1
+    mods = client.get("/v1/dayz/mods", headers=H()).json()
+    assert mods["total"] == 2 and mods["mods"][0]["servers"] == 1 and mods["mods"][0]["players"] == 50
+    m = client.get("/v1/dayz/mods/1559212036", headers=H()).json()
+    assert m["servers"][0]["id"] == sid
+    # Rust: same endpoints, its own (empty) data; no mods
+    assert client.get("/v1/rust/servers", headers=H()).json()["total"] == 0
+    assert client.get("/v1/rust/mods", headers=H()).status_code == 404
+    assert client.get("/v1/minecraft/servers", headers=H()).status_code == 404
+    games = {g["game"]: g for g in client.get("/v1/games", headers=H()).json()["games"]}
+    assert games["dayz"]["servers"] == 3 and games["rust"]["servers"] == 0
+    assert client.get("/v1/dayz/admin/providers", headers=H()).status_code == 200

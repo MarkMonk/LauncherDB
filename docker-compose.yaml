@@ -65,6 +65,25 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
 
+  # The API (launcherdb/api.py), from the same image. Port 80 until the domain and HTTPS
+  # (Cloudflare) are in place; the firewall already allows 80 and 443.
+  api:
+    image: ghcr.io/markmonk/launcherdb-scanner:latest
+    pull_policy: always
+    restart: unless-stopped
+    command: ["python", "-m", "launcherdb.api"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://launcherdb:${POSTGRES_PASSWORD}@postgres:5432/launcherdb
+      API_OWNER_KEY: ${API_OWNER_KEY:?set API_OWNER_KEY}
+    ports:
+      - "80:8080"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
   backup:
     image: postgres:17-alpine
     restart: unless-stopped

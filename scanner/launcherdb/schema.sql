@@ -350,3 +350,63 @@ ALTER TABLE servers ADD COLUMN IF NOT EXISTS bm_searched_at TIMESTAMPTZ;  -- las
 
 -- Added 2026-12-10: games other than DayZ (each in its own schema, see config.GAMES).
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS wiped_at TIMESTAMPTZ;   -- exact last wipe, where reported (Rust)
+
+-- Added 2026-12-10 (2): the API (see current.py and api.py).
+-- One row per visible server as of the latest check, rebuilt after every check, so the API
+-- reads ready rows instead of searching player_checks.
+CREATE TABLE IF NOT EXISTS server_current (
+    server_id         BIGINT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+    checked_at        TIMESTAMPTZ NOT NULL,
+    name              TEXT,
+    ip                INET        NOT NULL,
+    game_port         INTEGER,
+    query_port        INTEGER     NOT NULL,
+    map               TEXT,
+    version           TEXT,
+    online            BOOLEAN     NOT NULL,
+    players           INTEGER,     -- honest count
+    max_players       INTEGER,
+    queue             INTEGER,
+    official          BOOLEAN,
+    modded            BOOLEAN,
+    perspective       TEXT,
+    password          BOOLEAN,
+    country           TEXT,
+    tags              TEXT[],
+    trust_score       SMALLINT,
+    wipe_date         DATE,
+    wiped_at          TIMESTAMPTZ,
+    restart_every_min SMALLINT,
+    restart_at_min    SMALLINT,
+    discord           TEXT,
+    first_seen        TIMESTAMPTZ,
+    rtt_ms            SMALLINT,
+    mods              INTEGER,     -- mods on the latest list (DayZ)
+    peak_today        INTEGER,
+    players_avg_7d    REAL
+);
+CREATE INDEX IF NOT EXISTS server_current_players_idx ON server_current (players DESC);
+CREATE INDEX IF NOT EXISTS server_current_map_idx ON server_current (map);
+
+-- API keys live in the DayZ (public) schema only and are shared by every game.
+-- Only a SHA-256 of each key is kept. tier: 'free' (public data) or 'owner' (everything).
+CREATE TABLE IF NOT EXISTS api_keys (
+    id           BIGSERIAL PRIMARY KEY,
+    key_hash     TEXT        NOT NULL UNIQUE,
+    key_prefix   TEXT        NOT NULL,          -- first characters, to tell keys apart
+    name         TEXT        NOT NULL,
+    contact      TEXT,
+    tier         TEXT        NOT NULL DEFAULT 'free' CHECK (tier IN ('free', 'owner')),
+    per_minute   INTEGER     NOT NULL DEFAULT 60,
+    per_day      INTEGER     NOT NULL DEFAULT 10000,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at   TIMESTAMPTZ,
+    last_used_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS api_usage (
+    key_id   BIGINT  NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    date     DATE    NOT NULL,
+    endpoint TEXT    NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (key_id, date, endpoint)
+);
