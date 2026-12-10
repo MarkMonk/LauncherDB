@@ -19,7 +19,7 @@ def client(monkeypatch):
     monkeypatch.setenv("API_OWNER_KEY", OWNER)
     c = db.connect()
     with c.cursor() as cur:
-        cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS rust CASCADE; DROP SCHEMA IF EXISTS sdtd CASCADE;")
+        cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS rust CASCADE; DROP SCHEMA IF EXISTS sdtd CASCADE; DROP SCHEMA IF EXISTS scum CASCADE;")
     c.commit()
     db.init_schema(c)
 

@@ -88,6 +88,29 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
 
+  # SCUM: tables in the "scum" schema. Checks at :22 on odd hours (between Rust's :07 and
+  # 7DTD's :37), full scan 08:52 UTC.
+  scanner-scum:
+    image: ghcr.io/markmonk/launcherdb-scanner:latest
+    pull_policy: always
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GAME: scum
+      DATABASE_URL: postgresql://launcherdb:${POSTGRES_PASSWORD}@postgres:5432/launcherdb
+      STEAM_API_KEY: ${STEAM_API_KEY:?set STEAM_API_KEY}
+      IPINFO_TOKEN: ${IPINFO_TOKEN:-}
+      BM_TOKEN: ${BM_TOKEN:-}
+      QUERY_RATE: ${QUERY_RATE:-25}
+      FULL_SCAN_CRON: ${SCUM_FULL_SCAN_CRON:-52 8 * * *}
+      LIGHT_CHECK_CRON: ${SCUM_LIGHT_CHECK_CRON:-22 1-23/2 * * *}
+      IMPORTS_CRON: ${SCUM_IMPORTS_CRON:-43 3-23/4 * * *}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
   # The API (launcherdb/api.py), from the same image. Port 80 until the domain and HTTPS
   # (Cloudflare) are in place; the firewall already allows 80 and 443.
   api:

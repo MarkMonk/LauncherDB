@@ -1,6 +1,6 @@
 # LauncherDB
 
-A free daily database of game servers (DayZ and its mods; Rust and 7 Days to Die since 10 Dec 2026),
+A free daily database of game servers (DayZ and its mods; Rust, 7 Days to Die and SCUM since 10 Dec 2026),
 with fake and duplicate servers filtered out.
 
 Phases 1 and 2 are built: the scanner, the database, duplicate detection and the trust score.
@@ -14,6 +14,7 @@ Phase 3 has started: the API is live (below); the public stats website comes nex
 | `scanner` | DayZ: full scan once a day (04:07 UTC) and a light player-count check every 2 hours (:37, even hours). Also runs a full scan on first start. |
 | `scanner-rust` | Rust: the same scanner with `GAME=rust`. Full scan 05:47 UTC, light checks at :07 on odd hours, so it never overlaps DayZ. |
 | `scanner-7dtd` | 7 Days to Die: `GAME=7dtd`, schema `sdtd`. Full scan 07:17 UTC, light checks at :37 on odd hours. |
+| `scanner-scum` | SCUM: `GAME=scum`, schema `scum`. Full scan 08:52 UTC, light checks at :22 on odd hours. |
 | `api` | The API (below), every game, port 80 until the domain is set up. |
 | `backup` | Compressed `pg_dump` every day at 03:30 UTC into `/var/backups/dayz` on the host, kept 14 days. |
 
@@ -22,9 +23,9 @@ Phase 3 has started: the API is live (below); the public stats website comes nex
 The status report is logged at start-up and after every check and import
 (`STATUS_EVERY_MIN` adds a timed one): both scanners share the log reader's ~1 MB window.
 
-One scanner process per game (`GAME=dayz`, the default, `GAME=rust` or `GAME=7dtd`). Each game
+One scanner process per game (`GAME=dayz`, the default, `GAME=rust`, `GAME=7dtd` or `GAME=scum`). Each game
 has its own copy of every table in its own PostgreSQL schema: DayZ in `public` (where it always
-was), Rust in `rust`, 7 Days to Die in `sdtd` (a schema name can't start with a digit). The connection's `search_path` picks the schema, so the same code serves every game
+was), Rust in `rust`, 7 Days to Die in `sdtd` (a schema name can't start with a digit), SCUM in `scum`. The connection's `search_path` picks the schema, so the same code serves every game
 and one game's figures can never mix into another's; the website/API reads a game by its
 schema. The nightly backup dumps the whole database, both games included.
 
@@ -51,6 +52,20 @@ What differs for Rust:
 - **Join-time test off.** DayZ's fake player lists show everyone joined at once or never
   connected; legitimate Rust servers (Rustoria, Rusticated) tripped it, so
   `LIST_TIMING_CHECKS` is off for Rust.
+
+What differs for SCUM (`scum.py`):
+- **Listed on Steam by its query port** (game port + 2), so listing, A2S checks, restarts,
+  trust scores and BattleMetrics history work as for the other games.
+- **Official servers by name.** Gamepires' own servers are called "SCUM Server Official ..."
+  (Beginner, Hardcore, ...); `is_official` is set from that, everything else is community.
+- **Tags from the name**, where SCUM admins advertise their rules: `pvp`, `pve`, `pvp-pve`,
+  `vanilla`, `hardcore`, `roleplay`, `beginner`, `modded`, `loot:x<n>` (multipliers 1-50 such
+  as "x3" or "5x"), plus any `name:value` keywords.
+- **A2S_RULES kept as sent** in `servers.settings` (SCUM's keys aren't documented). The full
+  scan logs `SCUM sample:` lines for a few busy and middling servers so useful keys can become
+  tags later.
+- **No Workshop**: mods are copied onto servers by hand, so mod lists, DZSA and change notes
+  are off.
 
 What differs for 7 Days to Die (`sdtd.py`):
 - **Settings, not keywords.** Its servers answer `A2S_RULES` with their settings as plain

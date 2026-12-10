@@ -14,7 +14,7 @@ def conn(monkeypatch):
     monkeypatch.setattr(config, "DATABASE_URL", URL)
     c = db.connect()
     with c.cursor() as cur:
-        cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS rust CASCADE; DROP SCHEMA IF EXISTS sdtd CASCADE;")
+        cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS rust CASCADE; DROP SCHEMA IF EXISTS sdtd CASCADE; DROP SCHEMA IF EXISTS scum CASCADE;")
     c.commit()
     db.init_schema(c)
     db.init_schema(c)  # must be safe to run twice
@@ -841,7 +841,8 @@ async def test_rust_check_goes_to_its_own_schema(conn, monkeypatch):
 @pytest.mark.asyncio
 async def test_7dtd_check_reads_settings_into_its_own_schema(conn, monkeypatch):
     from launcherdb import a2s, config, current, db, scan, steam
-    for k, v in {"GAME": "7dtd", "IS_DAYZ": False, "IS_RUST": False, "IS_SDTD": True, "APP_ID": 251570,
+    for k, v in {"GAME": "7dtd", "IS_DAYZ": False, "IS_RUST": False, "IS_SDTD": True, "IS_SCUM": False,
+                 "WANTS_SETTINGS": True, "APP_ID": 251570,
                  "DB_SCHEMA": "sdtd", "BM_GAME": "7dtd", "QUERY_RATE": 0}.items():
         monkeypatch.setattr(config, k, v)
     monkeypatch.setattr(scan, "GAME", "7dtd")
@@ -883,6 +884,56 @@ async def test_7dtd_check_reads_settings_into_its_own_schema(conn, monkeypatch):
         assert cur.fetchone() == (2, "English")
         cur.execute("SELECT count(*) FROM mods")
         assert cur.fetchone()[0] == 0                           # no Workshop for 7DTD
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM public.servers")
+        assert cur.fetchone()[0] == 0
+    sc.close()
+
+
+@pytest.mark.asyncio
+async def test_scum_check_finds_officials_and_name_tags_in_its_own_schema(conn, monkeypatch):
+    from launcherdb import a2s, config, db, scan, steam
+    for k, v in {"GAME": "scum", "IS_DAYZ": False, "IS_RUST": False, "IS_SDTD": False, "IS_SCUM": True,
+                 "WANTS_SETTINGS": True, "APP_ID": 513710, "DB_SCHEMA": "scum", "BM_GAME": "scum",
+                 "QUERY_RATE": 0}.items():
+        monkeypatch.setattr(config, k, v)
+    monkeypatch.setattr(scan, "GAME", "scum")
+    sc = db.connect()
+    db.init_schema(sc)
+    listed = [steam.ListedServer("4.4.4.4", 20098, 20096, "44", "SCUM Server Official Beginner #1 - Europe",
+                                 "SCUM", "1.1", 40, 64, ""),
+              steam.ListedServer("4.4.4.5", 7779, 7777, "45", "[EU] Wasteland | PVE | x3 Loot | discord.gg/wl",
+                                 "SCUM", "1.1", 55, 128, "")]
+    rules = {"4.4.4.4": [], "4.4.4.5": [(b"ServerDescription", b"Friendly PvE")]}
+
+    async def fake_list(client):
+        return listed
+
+    async def fake_info(host, port, timeout=2.5):
+        ls = next(x for x in listed if x.ip == host)
+        return a2s.ServerInfo(ls.name, ls.map, "SCUM", "SCUM", 0, ls.players, ls.max_players, 0, "d", "w",
+                              False, True, "1.1", game_port=ls.game_port, rtt_ms=30)
+
+    async def fake_rules(host, port, timeout=2.5):
+        return rules[host]
+
+    async def no_players(host, port, timeout=2.5):
+        raise a2s.A2SError("none")
+
+    monkeypatch.setattr(steam, "get_server_list", fake_list)
+    monkeypatch.setattr(a2s, "query_info", fake_info)
+    monkeypatch.setattr(a2s, "query_rules", fake_rules)
+    monkeypatch.setattr(a2s, "query_players", no_players)
+    await scan.full_scan()
+    with sc.cursor() as cur:
+        cur.execute("SELECT game, is_official, tags, discord, settings->>'ServerDescription' FROM servers ORDER BY ip")
+        rows = cur.fetchall()
+        assert rows[0] == ("scum", True, ["beginner"], None, None)
+        assert rows[1] == ("scum", False, ["pve", "loot:x3"], "discord.gg/wl", "Friendly PvE")
+        cur.execute("SELECT count(*), sum(players) FROM server_current")
+        assert cur.fetchone() == (2, 95)
+        cur.execute("SELECT count(*) FROM mods")
+        assert cur.fetchone()[0] == 0                           # no Workshop for SCUM
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM public.servers")
         assert cur.fetchone()[0] == 0

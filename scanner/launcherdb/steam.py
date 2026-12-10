@@ -117,7 +117,9 @@ def _plan() -> tuple[list[str], list[tuple[str, str]]]:
         return SPLIT_MAPS, SPLITS
     if config.IS_SDTD:
         return SDTD_SPLIT_MAPS, GENERIC_SPLITS
-    return [], RUST_SPLITS
+    if config.IS_RUST:
+        return [], RUST_SPLITS
+    return [], GENERIC_SPLITS
 
 
 def _capped(n: int) -> bool:

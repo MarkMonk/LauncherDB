@@ -24,6 +24,7 @@ GAMES = {
     "dayz": {"name": "DayZ", "app_id": 221100, "schema": "public", "battlemetrics": "dayz"},
     "rust": {"name": "Rust", "app_id": 252490, "schema": "rust", "battlemetrics": "rust"},
     "7dtd": {"name": "7 Days to Die", "app_id": 251570, "schema": "sdtd", "battlemetrics": "7dtd"},
+    "scum": {"name": "SCUM", "app_id": 513710, "schema": "scum", "battlemetrics": "scum"},
 }
 GAME = os.environ.get("GAME", "dayz").strip().lower()
 if GAME not in GAMES:
@@ -34,6 +35,8 @@ BM_GAME = GAMES[GAME]["battlemetrics"]
 IS_DAYZ = GAME == "dayz"   # Workshop mods, DZSA, A2S_RULES mod lists, DayZ tags and maps
 IS_RUST = GAME == "rust"   # keyword tags, uncapped player counts from cp/mp
 IS_SDTD = GAME == "7dtd"   # server settings from A2S_RULES (see sdtd.py)
+IS_SCUM = GAME == "scum"   # official servers by name, tags from names, A2S_RULES kept (see scum.py)
+WANTS_SETTINGS = IS_SDTD or IS_SCUM   # A2S_RULES stored as servers.settings
 # A player list of this many entries or more is "full": A2S can't carry many more (about 250),
 # so it neither confirms nor disproves a bigger claim.
 PLAYER_LIST_FULL = _int("PLAYER_LIST_FULL", 240)

@@ -63,3 +63,16 @@ def test_7dtd_settings():
     assert t.discord == "discord.gg/abc" and t.day == 1 and t.crossplay and t.eac is False
     assert t.tags == ["language:english", "region:northamericaeast", "difficulty:5", "pvp:everyone", "crossplay"]
     assert t.official is False and sdtd.parse({}).tags == []
+
+
+def test_scum_names():
+    from launcherdb import scum
+    assert scum.is_official("SCUM Server Official Hardcore #2 - US East")
+    assert scum.is_official("SCUM Official Global - Europe")
+    assert not scum.is_official("Not SCUM Official fan server")
+    t = scum.parse({}, "", "[EU] Wasteland | PVP/PVE | x2.5 | Vanilla+ | RP")
+    assert t.tags == ["pvp-pve", "vanilla", "roleplay", "loot:x2.5"] and t.loot == 2.5 and t.official is False
+    assert scum.parse(None, "", "Hard Core 5x PvP").tags == ["pvp", "hardcore", "loot:x5"]
+    assert scum.parse(None, "", "Server 1 of 64x").tags == []             # 64x isn't a loot multiplier
+    assert scum.parse({"Discord": "https://discord.gg/abc"}, "", "x").discord == "discord.gg/abc"
+    assert scum.parse(None, "pvp:on,region:eu,junk", "n").tags == ["pvp:on", "region:eu"]

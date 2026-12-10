@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, names, networks,
-               playerlist, rdap, restarts, rust_tags, sdtd, steam, totals, current)
+               playerlist, rdap, restarts, rust_tags, scum, sdtd, steam, totals, current)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -26,7 +26,7 @@ class Result:
     rules_error: str | None = None
     farm: bool = False   # a sampled listing from a server farm: info only, not stored as a server
     plist: playerlist.ListSummary | None = None   # A2S_PLAYER summary (counts only)
-    settings: dict[str, str] | None = None   # 7 Days to Die: A2S_RULES as key/value settings
+    settings: dict[str, str] | None = None   # 7 Days to Die, SCUM: A2S_RULES as key/value settings
 
     @property
     def list_verdict(self) -> str | None:
@@ -40,8 +40,11 @@ def perspective(tags: str) -> str | None:
 
 
 def parse_tags(raw: str | None, name: str | None, settings: dict | None = None):
-    """This game's tags: dayz_tags.DayZTags, rust_tags.RustTags or sdtd.SdtdTags (same core
-    fields). 7 Days to Die's come from its settings (A2S_RULES), not the keywords."""
+    """This game's tags: dayz_tags.DayZTags, rust_tags.RustTags, sdtd.SdtdTags or scum.ScumTags
+    (same core fields). 7 Days to Die's come from its settings (A2S_RULES), SCUM's mostly from
+    the name."""
+    if config.IS_SCUM:
+        return scum.parse(settings, raw, name)
     if config.IS_SDTD:
         return sdtd.parse(settings) if settings else None
     if not raw:
@@ -101,7 +104,7 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
     """players: 'all' asks every answering server for its player list; 'occupied' those with
     players by either count or claiming more than Steam lists (restart times and the fake
     check); None never."""
-    want_rules = want_rules and not res.farm and (config.IS_DAYZ or config.IS_SDTD)   # DayZ mods, 7DTD settings
+    want_rules = want_rules and not res.farm and (config.IS_DAYZ or config.WANTS_SETTINGS)   # DayZ mods, settings
     s = res.listed
     t = config.QUERY_TIMEOUT
     try:
@@ -122,7 +125,7 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
         return
     try:
         raw = await _retry(lambda: a2s.query_rules(s.ip, s.query_port, t), config.QUERY_RETRIES)
-        if config.IS_SDTD:
+        if config.WANTS_SETTINGS:
             res.settings = sdtd.decode(raw)
             return
         decoded = dayz_rules.decode(raw)
@@ -253,7 +256,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 cur, GAME, s.ip, s.query_port, s.game_port or (info.game_port if info else None),
                 s.steam_id or (str(info.steam_id) if info and info.steam_id else None),
                 name, map_raw, (info.version if info else s.version), now, answered=info is not None,
-                map_name=map_name, is_official=tags.official if tags else (False if config.IS_SDTD else None),
+                map_name=map_name, is_official=tags.official if tags else (False if config.WANTS_SETTINGS else None),
                 tags=tags.tags if tags else None,
                 name_info=name_info, wiped_at=born, settings=r.settings,
             )
@@ -290,6 +293,12 @@ async def full_scan() -> None:
             answered = sum(1 for r in results if r.info)
             decoded = sum(1 for r in results if r.mods_source == "a2s")
             log.info("%d answered, %d mod lists decoded from A2S", answered, decoded)
+            if config.IS_SCUM:   # SCUM's keywords and rules aren't documented: show a few real ones
+                busiest = sorted((r for r in results if r.info), key=lambda r: -r.info.players)
+                for r in busiest[:4] + busiest[len(busiest) // 2:len(busiest) // 2 + 2]:
+                    log.info("SCUM sample: %s", scum.sample(r.info.name, r.info.keywords, r.settings))
+                log.info("SCUM rules: %d of %d answering servers sent settings",
+                         sum(1 for r in results if r.settings), answered)
 
             dzsa_used = await _dzsa_pass(client, results)
             _write_results(conn, results, now, with_mods=config.IS_DAYZ)
