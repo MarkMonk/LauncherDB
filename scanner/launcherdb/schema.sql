@@ -281,7 +281,7 @@ CREATE INDEX IF NOT EXISTS servers_discord_idx ON servers (discord) WHERE discor
 CREATE TABLE IF NOT EXISTS server_wipes (
     server_id  BIGINT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
     wipe_date  DATE   NOT NULL,
-    source     TEXT   NOT NULL,     -- 'dated' (date in the name) or 'claim' (undated "fresh wipe")
+    source     TEXT   NOT NULL,     -- 'dated' (date in the name), 'claim' (undated "fresh wipe"), 'born' (Rust wipe tag)
     first_seen TIMESTAMPTZ NOT NULL,
     last_seen  TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (server_id, wipe_date)
@@ -347,3 +347,6 @@ ALTER TABLE mod_updates ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'a
 ALTER TABLE mods ADD COLUMN IF NOT EXISTS changelog_fetched_at TIMESTAMPTZ;
 ALTER TABLE mods ADD COLUMN IF NOT EXISTS changelog_entries    INTEGER;   -- total Steam reports
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS bm_searched_at TIMESTAMPTZ;  -- last one-by-one BattleMetrics search
+
+-- Added 2026-12-10: games other than DayZ (each in its own schema, see config.GAMES).
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS wiped_at TIMESTAMPTZ;   -- exact last wipe, where reported (Rust)

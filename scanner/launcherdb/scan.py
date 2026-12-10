@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 import logging
 from collections import Counter
@@ -10,10 +11,10 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, names, networks,
-               playerlist, rdap, restarts, steam, totals)
+               playerlist, rdap, restarts, rust_tags, steam, totals)
 
 log = logging.getLogger(__name__)
-GAME = "dayz"
+GAME = config.GAME
 
 
 @dataclass
@@ -35,6 +36,19 @@ class Result:
 
 def perspective(tags: str) -> str | None:
     return dayz_tags.parse(tags).perspective
+
+
+def parse_tags(raw: str | None, name: str | None):
+    """This game's tags: dayz_tags.DayZTags or rust_tags.RustTags (same core fields)."""
+    if not raw:
+        return None
+    return dayz_tags.parse(raw) if config.IS_DAYZ else rust_tags.parse(raw, name)
+
+
+def display_map(map_raw: str, map_original: str, name: str | None) -> str | None:
+    if config.IS_DAYZ:
+        return maps.display_name(map_raw, name)
+    return map_original.strip() or None
 
 
 async def _retry(coro_factory, retries: int):
@@ -70,7 +84,7 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
     """players: 'all' asks every answering server for its player list; 'occupied' those with
     players by either count or claiming more than Steam lists (restart times and the fake
     check); None never."""
-    want_rules = want_rules and not res.farm
+    want_rules = want_rules and not res.farm and config.IS_DAYZ   # mod lists: DayZ only
     s = res.listed
     t = config.QUERY_TIMEOUT
     try:
@@ -98,7 +112,7 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
 
 async def _dzsa_pass(client: httpx.AsyncClient, results: list[Result]) -> int:
     targets = [r for r in results if r.info and r.mods is None]
-    if not targets or not config.DZSA_ENABLED:
+    if not targets or not config.DZSA_ENABLED or not config.IS_DAYZ:
         return 0
     log.info("Asking DZSA for %d mod lists A2S couldn't decode", len(targets))
     used = 0
@@ -195,17 +209,23 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
         for r in results:
             s, info = r.listed, r.info
             raw_tags = info.keywords if info and info.keywords else s.gametype
-            tags = dayz_tags.parse(raw_tags) if raw_tags else None
             name = info.name if info else s.name
-            map_raw = (info.map if info else s.map).lower()
-            map_name = maps.display_name(map_raw, name)
+            tags = parse_tags(raw_tags, name)
+            map_original = info.map if info else s.map
+            map_raw = map_original.lower()
+            map_name = display_map(map_raw, map_original, name)
+            name_info = names.parse(name, now.date()) if name else None
+            born = getattr(tags, "born", None)
+            if born and name_info is not None:   # Rust reports its last wipe exactly
+                name_info = dataclasses.replace(name_info, wipe_date=born.date(), wipe_source="born",
+                                                fresh_claim=False)
             sid = db.upsert_server(
                 cur, GAME, s.ip, s.query_port, s.game_port or (info.game_port if info else None),
                 s.steam_id or (str(info.steam_id) if info and info.steam_id else None),
                 name, map_raw, (info.version if info else s.version), now, answered=info is not None,
                 map_name=map_name, is_official=tags.official if tags else None,
                 tags=tags.tags if tags else None,
-                name_info=names.parse(name, now.date()) if name else None,
+                name_info=name_info, wiped_at=born,
             )
             db.record_check(
                 cur, sid, now,
@@ -242,14 +262,16 @@ async def full_scan() -> None:
             log.info("%d answered, %d mod lists decoded from A2S", answered, decoded)
 
             dzsa_used = await _dzsa_pass(client, results)
-            _write_results(conn, results, now, with_mods=True)
+            _write_results(conn, results, now, with_mods=config.IS_DAYZ)
             _save_farms(conn, farm_map, samples, now)
             await _hosting(conn, client, results, farm_map)
 
-            ids = db.mods_needing_details(conn)
-            log.info("Fetching Workshop details for %d mods", len(ids))
-            items = await steam.get_workshop_details(client, ids)
-            db.save_workshop_items(conn, items)
+            items = []
+            if config.IS_DAYZ:   # server mods come from the Steam Workshop
+                ids = db.mods_needing_details(conn)
+                log.info("Fetching Workshop details for %d mods", len(ids))
+                items = await steam.get_workshop_details(client, ids)
+                db.save_workshop_items(conn, items)
 
             total_players = await steam.get_current_players(client)
             db.save_daily_stats(

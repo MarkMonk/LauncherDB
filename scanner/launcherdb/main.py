@@ -63,8 +63,11 @@ def _imports() -> None:
             finally:
                 c.close()
 
-        return await asyncio.gather(one("Workshop change notes", workshop_history.backfill),
-                                    one("BattleMetrics history", battlemetrics.backfill))
+        jobs = [one("BattleMetrics history", battlemetrics.backfill)]
+        if config.IS_DAYZ:   # Workshop mods are DayZ's
+            jobs.insert(0, one("Workshop change notes", workshop_history.backfill))
+        results = await asyncio.gather(*jobs)
+        return (results[0], results[1]) if config.IS_DAYZ else ({}, results[0])
 
     try:
         conn = db.connect()
@@ -82,7 +85,7 @@ def _imports_pending() -> bool:
     from . import battlemetrics, workshop_history
     conn = db.connect()
     try:
-        return bool(workshop_history.top_mods(conn, config.CHANGELOG_TOP_MODS)) or \
+        return (config.IS_DAYZ and bool(workshop_history.top_mods(conn, config.CHANGELOG_TOP_MODS))) or \
             (config.BM_ENABLED and bool(battlemetrics.candidates(conn)))
     finally:
         conn.close()
@@ -162,7 +165,7 @@ def serve() -> None:
     if config.RUN_FULL_SCAN_ON_START and not _full_scan_done_today():
         sched.add_job(_run, "date", run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5),
                       args=["full"], id="startup-full")
-    log.info("Scheduler started: full scan '%s', light check '%s' (UTC)",
+    log.info("Scheduler started for %s: full scan '%s', light check '%s' (UTC)", config.GAMES[config.GAME]["name"],
              config.FULL_SCAN_CRON, config.LIGHT_CHECK_CRON)
     sched.start()
 

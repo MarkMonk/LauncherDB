@@ -42,6 +42,29 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
 
+  # Same scanner for Rust: its tables live in the "rust" schema of the same database.
+  # Checks at :07 on odd hours, so they never overlap DayZ's (:37 on even hours).
+  scanner-rust:
+    image: ghcr.io/markmonk/launcherdb-scanner:latest
+    pull_policy: always
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GAME: rust
+      DATABASE_URL: postgresql://launcherdb:${POSTGRES_PASSWORD}@postgres:5432/launcherdb
+      STEAM_API_KEY: ${STEAM_API_KEY:?set STEAM_API_KEY}
+      IPINFO_TOKEN: ${IPINFO_TOKEN:-}
+      BM_TOKEN: ${BM_TOKEN:-}
+      QUERY_RATE: ${QUERY_RATE:-25}
+      FULL_SCAN_CRON: ${RUST_FULL_SCAN_CRON:-47 5 * * *}
+      LIGHT_CHECK_CRON: ${RUST_LIGHT_CHECK_CRON:-7 1-23/2 * * *}
+      IMPORTS_CRON: ${RUST_IMPORTS_CRON:-53 1-23/4 * * *}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
   backup:
     image: postgres:17-alpine
     restart: unless-stopped

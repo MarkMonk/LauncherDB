@@ -34,3 +34,22 @@ def test_map_display_names():
     assert maps.display_name("", "[EU] Livonia PvE | 1PP") == "Livonia"
     assert maps.display_name("", "My cool server") is None
     assert maps.display_name(None) is None
+
+
+def test_rust_tags():
+    import datetime as dt
+
+    from launcherdb import rust_tags
+    t = rust_tags.parse("mp100,cp1,ptrak,qp4,v2519,^w^v^d,^o^z,EU,hAssemblyHash,stok,born1714136700,gmvanilla,cs0",
+                        "Some server")
+    assert (t.max_players, t.players, t.queue, t.protocol) == (100, 1, 4, 2519)
+    assert t.born == dt.datetime(2024, 4, 26, 13, 5, tzinfo=dt.timezone.utc)
+    assert (t.wipe_schedule, t.difficulty, t.region, t.framework, t.game_mode) == \
+        ("weekly", "vanilla", "EU", "oxide", "vanilla")
+    assert t.modded and not t.pve and not t.official
+    assert t.tags == ["weekly", "vanilla", "training", "oxide", "modded", "EU", "gm:vanilla"]
+    # written-out tags (older servers), PvE, restarting, official by name
+    t = rust_tags.parse("mp50,cp0,monthly,pve,NA,strst", "[US] Facepunch Monthly")
+    assert (t.wipe_schedule, t.pve, t.restarting, t.official, t.modded) == ("monthly", True, True, True, False)
+    assert rust_tags.parse("", None).tags == []
+    assert rust_tags.parse("born12", None).born is None          # not a real time

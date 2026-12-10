@@ -14,7 +14,7 @@ def conn(monkeypatch):
     monkeypatch.setattr(config, "DATABASE_URL", URL)
     c = db.connect()
     with c.cursor() as cur:
-        cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS rust CASCADE;")
     c.commit()
     db.init_schema(c)
     db.init_schema(c)  # must be safe to run twice
@@ -763,3 +763,75 @@ async def test_bm_search_finds_servers_the_list_missed(conn, monkeypatch):
         cur.execute("SELECT host(ip), query_port, bm_id FROM servers ORDER BY ip, query_port")
         assert cur.fetchall() == [("5.5.5.5", 27016, "1"), ("5.5.5.5", 27017, "2"),
                                   ("5.5.5.6", 27016, "4"), ("5.5.5.7", 27016, None)]
+
+
+
+@pytest.mark.asyncio
+async def test_rust_check_goes_to_its_own_schema(conn, monkeypatch):
+    """A Rust scanner writes only to the rust schema; DayZ tables stay untouched."""
+    from launcherdb import a2s, config, db, scan, status, steam
+    monkeypatch.setattr(config, "GAME", "rust")
+    monkeypatch.setattr(config, "IS_DAYZ", False)
+    monkeypatch.setattr(config, "APP_ID", 252490)
+    monkeypatch.setattr(config, "DB_SCHEMA", "rust")
+    monkeypatch.setattr(config, "BM_GAME", "rust")
+    monkeypatch.setattr(scan, "GAME", "rust")
+    monkeypatch.setattr(config, "QUERY_RATE", 0)
+    rc = db.connect()
+    db.init_schema(rc)
+    db.init_schema(rc)
+
+    kw = "mp200,cp150,ptrak,qp12,v2581,^w^v,^y^z,EU,stok,born1765270800,gmvanilla,cs123"
+    listed = [steam.ListedServer("4.4.4.4", 28017, 28015, "44", "Rusty EU Weekly | discord.gg/rusty",
+                                 "Procedural Map", "2581", 150, 200, kw),
+              steam.ListedServer("4.4.4.5", 28017, 28015, "45", "[EU] Facepunch 1", "Procedural Map", "2581",
+                                 90, 200, "mp200,cp90,qp0,v2581,^m^v,EU,stok,born1764806400,gmvanilla")]
+    rules_asked = []
+
+    async def fake_list(client):
+        return listed
+
+    async def fake_info(host, port, timeout=2.5):
+        ls = next(x for x in listed if x.ip == host)
+        return a2s.ServerInfo(ls.name, "Procedural Map", "rust", "Rust", 0, ls.players, 200, 0, "d", "w",
+                              False, True, "2581", game_port=28015, keywords=ls.gametype, rtt_ms=30)
+
+    async def fake_rules(*a, **k):
+        rules_asked.append(a)
+        raise AssertionError("Rust has no mod lists")
+
+    async def no_players(host, port, timeout=2.5):
+        raise a2s.A2SError("no list")
+
+    monkeypatch.setattr(steam, "get_server_list", fake_list)
+    monkeypatch.setattr(a2s, "query_info", fake_info)
+    monkeypatch.setattr(a2s, "query_rules", fake_rules)
+    monkeypatch.setattr(a2s, "query_players", no_players)
+    await scan.full_scan()
+    assert rules_asked == []
+
+    with rc.cursor() as cur:
+        cur.execute("""SELECT game, current_name, map_name, is_official, tags, wipe_date, wiped_at, discord,
+                              trust_score IS NOT NULL
+                       FROM servers ORDER BY ip""")
+        rows = cur.fetchall()
+        assert rows[0][:5] == ("rust", "Rusty EU Weekly | discord.gg/rusty", "Procedural Map", False,
+                               ["weekly", "vanilla", "carbon", "modded", "EU", "gm:vanilla"])
+        assert rows[0][5] == dt.date(2025, 12, 9) and rows[0][6].year == 2025
+        assert rows[0][7] == "discord.gg/rusty" and rows[0][8]
+        assert rows[1][3] is True                                   # Facepunch official by name
+        cur.execute("SELECT source FROM server_wipes")
+        assert {r[0] for r in cur.fetchall()} == {"born"}
+        cur.execute("SELECT queue FROM player_checks ORDER BY server_id")
+        assert [r[0] for r in cur.fetchall()] == [12, 0]
+        cur.execute("SELECT kind, error FROM scan_runs")
+        assert cur.fetchall() == [("full", None)]
+        cur.execute("SELECT count(*) FROM check_totals")
+        assert cur.fetchone()[0] > 0
+    with conn.cursor() as cur:                                    # the DayZ (public) tables
+        cur.execute("SELECT count(*) FROM public.servers")
+        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT count(*) FROM public.scan_runs")
+        assert cur.fetchone()[0] == 0
+    assert status.collect()["game"] == "rust"
+    rc.close()

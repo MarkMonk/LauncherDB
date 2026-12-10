@@ -301,7 +301,7 @@ def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
 
 _FACTS_SQL = """
 WITH active AS (
-    SELECT * FROM servers WHERE game = 'dayz' AND excluded IS NULL
+    SELECT * FROM servers WHERE game = %(game)s AND excluded IS NULL
       AND last_seen > %(now)s - interval '26 hours'
 ),
 latest AS (
@@ -361,7 +361,7 @@ LEFT JOIN mods m   ON m.server_id = a.id
 
 def load_facts(conn, now: dt.datetime) -> list[ServerFacts]:
     with conn.cursor() as cur:
-        cur.execute(_FACTS_SQL, {"now": now, "margin": config.INFLATION_MARGIN,
+        cur.execute(_FACTS_SQL, {"now": now, "game": config.GAME, "margin": config.INFLATION_MARGIN,
                                  "ratio": config.INFLATION_RATIO})
         return [ServerFacts(*row[:17], checks_7d=int(row[17]), answered_7d=int(row[18]),
                             days_7d=int(row[19]), mods=list(row[20]), steam_higher_24h=int(row[21]),

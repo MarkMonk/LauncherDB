@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 API = "https://api.steampowered.com"
 
-# Maps used to split the server list when one request hits the size limit.
+# Maps used to split the server list when one request hits the size limit (DayZ).
 SPLIT_MAPS = [
     "chernarusplus", "enoch", "sakhal", "deerisle", "namalsk", "nasdara", "banov",
     "esseker", "takistanplus", "pnw", "alteria", "rostow", "melkart", "nhchernobyl",
@@ -84,6 +84,25 @@ SPLITS = [
     ("\\dedicated\\1", "\\nor\\1\\dedicated\\1"),
 ]
 
+# Rust: no map split (most servers run "Procedural Map"); regions and frameworks instead.
+# Splits that don't divide or don't cover the request are skipped by _Lister.expand.
+RUST_SPLITS = [
+    ("\\noplayers\\1", "\\nor\\1\\noplayers\\1"),
+    ("\\password\\0", "\\nor\\1\\password\\0"),
+    ("\\secure\\1", "\\nor\\1\\secure\\1"),
+    ("\\gametype\\EU", "\\nor\\1\\gametype\\EU"),
+    ("\\gametype\\NA", "\\nor\\1\\gametype\\NA"),
+    ("\\gametype\\ptrak", "\\nor\\1\\gametype\\ptrak"),
+    ("\\gametype\\stok", "\\nor\\1\\gametype\\stok"),
+    ("\\linux\\1", "\\nor\\1\\linux\\1"),
+    ("\\dedicated\\1", "\\nor\\1\\dedicated\\1"),
+]
+
+
+def _plan() -> tuple[list[str], list[tuple[str, str]]]:
+    """(maps to split on first, yes/no splits) for this game."""
+    return (SPLIT_MAPS, SPLITS) if config.IS_DAYZ else ([], RUST_SPLITS)
+
 
 def _capped(n: int) -> bool:
     # Steam stops at ~10,000 per request whatever `limit` says (it returned 9,999).
@@ -148,23 +167,26 @@ class _Lister:
 
 
 async def get_server_list(client: httpx.AsyncClient) -> list[ListedServer]:
-    """Every DayZ server Steam knows about. Requests are split by map, then by yes/no
-    filters, until none hits Steam's per-request cap."""
+    """Every server of this game Steam knows about. Requests are split by map (DayZ), then
+    by yes/no filters, until none hits Steam's per-request cap."""
     lister = _Lister(client)
-    base = f"\\appid\\{config.DAYZ_APP_ID}"
+    split_maps, splits = _plan()
+    base = f"\\appid\\{config.APP_ID}"
     servers = await lister.fetch(base) or []
-    if _capped(len(servers)):
+    if _capped(len(servers)) and not split_maps:
+        servers = await lister.expand(base, servers, splits)
+    elif _capped(len(servers)):
         log.info("Server list capped at %d; splitting by map", len(servers))
-        for m in SPLIT_MAPS:
+        for m in split_maps:
             f = f"{base}\\map\\{m}"
             rows = await lister.fetch(f)
             if rows is None:
                 break
-            servers += await lister.expand(f, rows, SPLITS)
-        nor = f"\\nor\\{len(SPLIT_MAPS)}" + "".join(f"\\map\\{m}" for m in SPLIT_MAPS)
+            servers += await lister.expand(f, rows, splits)
+        nor = f"\\nor\\{len(split_maps)}" + "".join(f"\\map\\{m}" for m in split_maps)
         rows = await lister.fetch(base + nor)
         if rows is not None:
-            servers += await lister.expand(base + nor, rows, SPLITS)
+            servers += await lister.expand(base + nor, rows, splits)
 
     log.info("Server list: %d requests returned %d entries before de-duplication",
              lister.requests, len(servers))
@@ -187,7 +209,7 @@ async def get_current_players(client: httpx.AsyncClient) -> int | None:
     try:
         r = await client.get(
             f"{API}/ISteamUserStats/GetNumberOfCurrentPlayers/v1/",
-            params={"appid": config.DAYZ_APP_ID}, timeout=30,
+            params={"appid": config.APP_ID}, timeout=30,
         )
         r.raise_for_status()
         return r.json().get("response", {}).get("player_count")

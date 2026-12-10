@@ -17,6 +17,21 @@ DATABASE_URL = os.environ.get(
 
 DAYZ_APP_ID = 221100
 
+# Which game this scanner instance collects. Each game keeps its own copy of every table in
+# its own database schema (DayZ: public, the original), so one game's figures can never mix
+# into another's; the website/API reads across them by schema.
+GAMES = {
+    "dayz": {"name": "DayZ", "app_id": 221100, "schema": "public", "battlemetrics": "dayz"},
+    "rust": {"name": "Rust", "app_id": 252490, "schema": "rust", "battlemetrics": "rust"},
+}
+GAME = os.environ.get("GAME", "dayz").strip().lower()
+if GAME not in GAMES:
+    raise SystemExit(f"GAME must be one of {', '.join(GAMES)}, not {GAME!r}")
+APP_ID = GAMES[GAME]["app_id"]
+DB_SCHEMA = GAMES[GAME]["schema"]
+BM_GAME = GAMES[GAME]["battlemetrics"]
+IS_DAYZ = GAME == "dayz"   # Workshop mods, DZSA, A2S_RULES mod lists, DayZ tags and maps
+
 # Query pacing: new servers started per second, and how many may be in flight.
 QUERY_RATE = _float("QUERY_RATE", 25)
 QUERY_CONCURRENCY = _int("QUERY_CONCURRENCY", 300)

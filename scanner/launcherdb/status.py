@@ -10,10 +10,10 @@ import json
 from decimal import Decimal
 import logging
 
-from . import db
+from . import config, db
 
 log = logging.getLogger("launcherdb.status")
-MARKER = "LAUNCHERDB_STATUS "
+MARKER = "LAUNCHERDB_STATUS "   # Rust and other games: LAUNCHERDB_STATUS_<GAME>
 
 
 def _rows(cur, sql, params=()):
@@ -505,12 +505,14 @@ def collect() -> dict:
         "top_mods": top_mods, "maps": maps, "perspective": persp, "kinds": kinds, "trust": trust,
         "farms": farm_totals, "hosting": hosts, "diagnostics": diag, "real_server_name_scripts": names,
         "history": hist,
+        "game": config.GAME,
     }
     return json.loads(json.dumps(data, default=_jsonable))
 
 
 def log_status() -> None:
     try:
-        log.info(MARKER + json.dumps(collect(), separators=(",", ":")))
+        marker = MARKER if config.IS_DAYZ else f"LAUNCHERDB_STATUS_{config.GAME.upper()} "
+        log.info(marker + json.dumps(collect(), separators=(",", ":")))
     except Exception:  # noqa: BLE001 - status must never break scanning
         log.exception("Could not build status summary")

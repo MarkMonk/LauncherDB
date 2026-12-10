@@ -41,6 +41,7 @@ class NameInfo:
     discord: str | None = None       # e.g. "discord.gg/AbC12"
     wipe_date: dt.date | None = None
     fresh_claim: bool = False        # says "fresh wipe" without a date
+    wipe_source: str = "dated"       # 'dated' (date in the name) or 'born' (Rust's wipe time tag)
 
 
 def discord(name: str) -> str | None:

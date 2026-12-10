@@ -143,7 +143,7 @@ def candidates(conn) -> dict[tuple[str, int], tuple[int, int]]:
 async def match(bm: _Client, wanted: dict) -> dict[int, dict]:
     """server_id -> BattleMetrics server attributes (plus id), from the DayZ list by players."""
     found: dict[int, dict] = {}
-    data = await bm.get("/servers", {"filter[game]": "dayz", "page[size]": "100", "sort": "-players"})
+    data = await bm.get("/servers", {"filter[game]": config.BM_GAME, "page[size]": "100", "sort": "-players"})
     for page in range(config.BM_LIST_PAGES):
         rows = data.get("data") or []
         _take(rows, wanted, found)
@@ -203,7 +203,7 @@ async def search_unmatched(conn, bm: "_Client", wanted: dict, found: dict) -> di
         peak[ip] = max(peak.get(ip, 0), pk)
     todo = dict(sorted(todo.items(), key=lambda kv: -peak[kv[0]]))   # busiest first
     stats = {"searched": sum(len(v) for v in todo.values()), "by_ip": 0, "by_address": 0, "requests": 0}
-    params = {"filter[game]": "dayz", "page[size]": "100"}
+    params = {"filter[game]": config.BM_GAME, "page[size]": "100"}
     for k, (ip, sids) in enumerate(todo.items()):
         data = await bm.get("/servers", {**params, "filter[search]": ip})
         stats["requests"] += 1

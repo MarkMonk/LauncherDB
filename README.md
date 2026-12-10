@@ -1,6 +1,7 @@
 # LauncherDB
 
-A free daily database of DayZ servers and mods, with fake and duplicate servers filtered out.
+A free daily database of game servers (DayZ and its mods; Rust since 10 Dec 2026), with fake and
+duplicate servers filtered out.
 
 Phases 1 and 2 are built: the scanner, the database, duplicate detection and the trust score.
 The API and the public stats website come next.
@@ -10,8 +11,32 @@ The API and the public stats website come next.
 | Service | What it does |
 | --- | --- |
 | `postgres` | PostgreSQL 17. No public port: only reachable inside the Docker network. |
-| `scanner` | Full scan once a day (04:07 UTC) and a light player-count check every 2 hours. Also runs a full scan on first start. |
+| `scanner` | DayZ: full scan once a day (04:07 UTC) and a light player-count check every 2 hours (:37, even hours). Also runs a full scan on first start. |
+| `scanner-rust` | Rust: the same scanner with `GAME=rust`. Full scan 05:47 UTC, light checks at :07 on odd hours, so it never overlaps DayZ. |
 | `backup` | Compressed `pg_dump` every day at 03:30 UTC into `/var/backups/dayz` on the host, kept 14 days. |
+
+### Games
+
+One scanner process per game (`GAME=dayz`, the default, or `GAME=rust`). Each game has its own
+copy of every table in its own PostgreSQL schema: DayZ in `public` (where it always was), Rust
+in `rust`. The connection's `search_path` picks the schema, so the same code serves every game
+and one game's figures can never mix into another's; the website/API reads a game by its
+schema. The nightly backup dumps the whole database, both games included.
+
+What differs for Rust:
+- **No mods.** Rust servers have no Workshop mods (plugins aren't visible from outside), so
+  `A2S_RULES` mod lists, DZSA, Workshop details and change notes are DayZ-only. A Rust server's
+  Oxide / Carbon / modded tags are kept instead.
+- **Tags** (`rust_tags.py`): max / current players and queue (`mp`, `cp`, `qp`), the **last wipe
+  time** (`born`, stored exactly in `servers.wiped_at` and in `server_wipes` with source `born`),
+  game mode (`gm`), protocol and build, browser tags written out (wipe schedule, difficulty, PvE,
+  modded, Oxide/Carbon, also from the compressed `^w^v...` form), and region. Stored in
+  `servers.tags` as e.g. `weekly, vanilla, oxide, modded, EU, gm:vanilla`.
+- **Official servers** have no tag of their own, so they are recognised by Facepunch's naming
+  (a name starting "Facepunch ...").
+- **Steam list splits**: no map split (most servers run "Procedural Map"); players, password,
+  VAC, region (EU / NA), transport, status, OS and dedicated instead.
+- The version check (`outdated_version`) is DayZ-only: Rust versions aren't `major.minor`.
 
 ### Full daily scan
 

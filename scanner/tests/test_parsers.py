@@ -183,3 +183,26 @@ async def test_request_budget_stops_splitting(monkeypatch):
     servers = await steam.get_server_list(None)
     assert len(calls) == 5
     assert servers  # whatever was fetched is still returned
+
+
+@pytest.mark.asyncio
+async def test_rust_server_list_splits_without_maps(monkeypatch):
+    from launcherdb import config, steam
+    monkeypatch.setattr(config, "IS_DAYZ", False)
+    monkeypatch.setattr(config, "APP_ID", 252490)
+    calls = []
+
+    async def fake_get_list(client, f):
+        calls.append(f)
+        if f == "\\appid\\252490":
+            return _make(9999, 0)
+        if f == "\\appid\\252490\\noplayers\\1":
+            return _make(8000, 1)
+        if f == "\\appid\\252490\\nor\\1\\noplayers\\1":
+            return _make(3000, 2)
+        return []
+
+    monkeypatch.setattr(steam, "_get_list", fake_get_list)
+    servers = await steam.get_server_list(None)
+    assert not any("\\map\\" in c for c in calls)   # Rust isn't split by map
+    assert len(servers) == 9999 + 8000 + 3000

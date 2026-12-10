@@ -31,7 +31,7 @@ _SQL = """
 WITH srv AS (
     SELECT s.id, s.excluded, s.override, i.asn, i.as_name
     FROM servers s JOIN ip_info i ON i.ip = s.ip
-    WHERE s.game = 'dayz' AND i.asn IS NOT NULL
+    WHERE s.game = %(game)s AND i.asn IS NOT NULL
       AND s.last_seen > %(now)s - interval '24 hours'
       AND (s.excluded IS NULL OR s.excluded = 'fake_network')
 ),
@@ -60,7 +60,7 @@ def evaluate(conn, now: dt.datetime | None = None) -> dict:
     now = now or dt.datetime.now(dt.timezone.utc)
     with conn.cursor() as cur:
         checks = _checks_in_window(cur, now)
-        cur.execute(_SQL, {"now": now})
+        cur.execute(_SQL, {"now": now, "game": config.GAME})
         rows = cur.fetchall()
 
     nets: dict[int, dict] = {}
