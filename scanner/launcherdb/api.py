@@ -33,6 +33,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader, APIKeyQuery
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
@@ -168,8 +169,14 @@ def _route_name(request: Request) -> str:
     return getattr(route, "path", request.url.path)
 
 
-def require_key(request: Request) -> Key:
-    raw = request.headers.get("x-api-key") or request.query_params.get("key")
+# Declared so /docs shows an "Authorize" button; the values are read below.
+_header_key = APIKeyHeader(name="X-API-Key", auto_error=False, description="Your API key")
+_query_key = APIKeyQuery(name="key", auto_error=False, description="Your API key (when headers aren't possible)")
+
+
+def require_key(request: Request, header: str | None = Depends(_header_key),
+                query: str | None = Depends(_query_key)) -> Key:
+    raw = header or query
     if not raw:
         raise HTTPException(401, "API key needed: send it in the X-API-Key header")
     KEYS.load()

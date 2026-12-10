@@ -136,3 +136,11 @@ def test_history_stats_mods_and_rust(client):
     games = {g["game"]: g for g in client.get("/v1/games", headers=H()).json()["games"]}
     assert games["dayz"]["servers"] == 3 and games["rust"]["servers"] == 0
     assert client.get("/v1/dayz/admin/providers", headers=H()).status_code == 200
+
+
+def test_docs_offer_key_authorisation(client):
+    spec = client.get("/openapi.json").json()
+    schemes = spec["components"]["securitySchemes"]
+    assert {"type": "apiKey", "in": "header", "name": "X-API-Key"}.items() <= next(
+        v for v in schemes.values() if v.get("in") == "header").items()
+    assert client.get("/docs").status_code == 200
