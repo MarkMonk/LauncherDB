@@ -17,6 +17,9 @@ The API and the public stats website come next.
 
 ### Games
 
+The status report is logged at start-up and after every check and import
+(`STATUS_EVERY_MIN` adds a timed one): both scanners share the log reader's ~1 MB window.
+
 One scanner process per game (`GAME=dayz`, the default, or `GAME=rust`). Each game has its own
 copy of every table in its own PostgreSQL schema: DayZ in `public` (where it always was), Rust
 in `rust`. The connection's `search_path` picks the schema, so the same code serves every game
@@ -37,6 +40,15 @@ What differs for Rust:
 - **Steam list splits**: no map split (most servers run "Procedural Map"); players, password,
   VAC, region (EU / NA), transport, status, OS and dedicated instead.
 - The version check (`outdated_version`) is DayZ-only: Rust versions aren't `major.minor`.
+- **Player counts over ~250.** Rust answers `A2S_INFO` with players and max players capped at
+  about 250 (one byte), and its player list stops at about 250 entries too. The keywords carry
+  the real figures (`cp`, `mp`), so they are used when higher (BattleMetrics showed servers
+  averaging 1,000+ players that A2S reported as 253). A list of `PLAYER_LIST_FULL` (240) or more
+  entries can't settle a bigger claim, so it gives no verdict. Rust checks before 10 Dec 2026
+  15:40 UTC under-count the biggest servers.
+- **Join-time test off.** DayZ's fake player lists show everyone joined at once or never
+  connected; legitimate Rust servers (Rustoria, Rusticated) tripped it, so
+  `LIST_TIMING_CHECKS` is off for Rust.
 
 ### Full daily scan
 

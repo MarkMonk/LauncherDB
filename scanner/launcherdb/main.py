@@ -79,6 +79,7 @@ def _imports() -> None:
         conn.close()
     finally:
         _imports_lock.release()
+    status.log_status()
 
 
 def _imports_pending() -> bool:
@@ -155,8 +156,11 @@ def serve() -> None:
                   args=["full"], id="full", max_instances=1, coalesce=True)
     sched.add_job(_run, CronTrigger.from_crontab(config.LIGHT_CHECK_CRON, timezone="UTC"),
                   args=["light"], id="light", max_instances=1, coalesce=True)
-    sched.add_job(status.log_status, "interval", minutes=15, id="status", max_instances=1,
-                  coalesce=True, next_run_time=dt.datetime.now(dt.timezone.utc))
+    if config.STATUS_EVERY_MIN > 0:
+        sched.add_job(status.log_status, "interval", minutes=config.STATUS_EVERY_MIN, id="status",
+                      max_instances=1, coalesce=True, next_run_time=dt.datetime.now(dt.timezone.utc))
+    else:
+        status.log_status()   # once at start-up; then after every check and import
     sched.add_job(_imports, CronTrigger.from_crontab(config.IMPORTS_CRON, timezone="UTC"),
                   id="imports", max_instances=1, coalesce=True)
     if _imports_pending():

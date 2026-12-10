@@ -31,6 +31,15 @@ APP_ID = GAMES[GAME]["app_id"]
 DB_SCHEMA = GAMES[GAME]["schema"]
 BM_GAME = GAMES[GAME]["battlemetrics"]
 IS_DAYZ = GAME == "dayz"   # Workshop mods, DZSA, A2S_RULES mod lists, DayZ tags and maps
+# A player list of this many entries or more is "full": A2S can't carry many more (about 250),
+# so it neither confirms nor disproves a bigger claim.
+PLAYER_LIST_FULL = _int("PLAYER_LIST_FULL", 240)
+# DayZ's fake lists show everyone joined at once or never connected. Rust servers (Rustoria,
+# Rusticated) report join times differently, so the timing test is DayZ-only.
+LIST_TIMING_CHECKS = os.environ.get("LIST_TIMING_CHECKS", "1" if IS_DAYZ else "0").strip() not in ("0", "false", "no", "")
+# Status report in the log: after every check and import, plus every N minutes (0 = off).
+# Both scanners share the log reader's ~1 MB window, so the timed report is off by default.
+STATUS_EVERY_MIN = _int("STATUS_EVERY_MIN", 0)
 
 # Query pacing: new servers started per second, and how many may be in flight.
 QUERY_RATE = _float("QUERY_RATE", 25)

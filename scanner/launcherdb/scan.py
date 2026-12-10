@@ -45,6 +45,19 @@ def parse_tags(raw: str | None, name: str | None):
     return dayz_tags.parse(raw) if config.IS_DAYZ else rust_tags.parse(raw, name)
 
 
+def uncap_rust_counts(info) -> None:
+    """Rust answers A2S_INFO with players and max players capped at about 250 (one byte),
+    while its keywords carry the real figures (cp, mp). BattleMetrics showed servers averaging
+    1,000+ players that we read as 253. The keywords win when they are higher."""
+    tags = rust_tags.parse(info.keywords) if info.keywords else None
+    if tags is None:
+        return
+    if tags.players is not None and tags.players > info.players:
+        info.players = tags.players
+    if tags.max_players is not None and tags.max_players > info.max_players:
+        info.max_players = tags.max_players
+
+
 def display_map(map_raw: str, map_original: str, name: str | None) -> str | None:
     if config.IS_DAYZ:
         return maps.display_name(map_raw, name)
@@ -91,6 +104,8 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
         res.info = await _retry(lambda: a2s.query_info(s.ip, s.query_port, t), config.QUERY_RETRIES)
     except Exception:  # noqa: BLE001 - offline or not answering
         return
+    if not config.IS_DAYZ:
+        uncap_rust_counts(res.info)
     suspect = res.info.players > (s.players or 0) + config.INFLATION_MARGIN
     occupied = suspect or res.info.players > 0 or (s.players or 0) > 0
     if not res.farm and (players == "all" or (players == "occupied" and occupied)):

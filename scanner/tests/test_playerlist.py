@@ -50,3 +50,30 @@ def test_honest_count():
     assert playerlist.honest_count(127, 0, "fake") == 0
     assert playerlist.honest_count(127, 0, None) == 0
     assert playerlist.honest_count(None, 7, None) == 7
+
+
+def test_full_list_cannot_settle_a_bigger_claim():
+    from launcherdb import playerlist
+    full = playerlist.ListSummary(251, 245, 0, 0)
+    assert playerlist.verdict(1000, 900, full) is None              # Rust: 1,000 claimed, list tops out
+    assert playerlist.verdict(120, 0, playerlist.ListSummary(0, 0, 0, 0)) == "fake"   # empty list still fake
+
+
+def test_timing_checks_can_be_off(monkeypatch):
+    from launcherdb import config, playerlist
+    same_minute = playerlist.ListSummary(80, 80, 0, 70)
+    assert playerlist.verdict(80, 10, same_minute) == "fake"
+    monkeypatch.setattr(config, "LIST_TIMING_CHECKS", False)       # Rust
+    assert playerlist.verdict(80, 10, same_minute) == "confirmed"
+
+
+def test_rust_counts_come_from_keywords_when_higher():
+    from launcherdb import a2s, scan
+    info = a2s.ServerInfo("Big", "Procedural Map", "rust", "Rust", 0, 253, 255, 0, "d", "l", False, True,
+                          "2581", keywords="mp1000,cp812,qp40,v2581,EU")
+    scan.uncap_rust_counts(info)
+    assert (info.players, info.max_players) == (812, 1000)
+    small = a2s.ServerInfo("Small", "m", "rust", "Rust", 0, 12, 100, 0, "d", "l", False, True, "2581",
+                           keywords="mp100,cp11")
+    scan.uncap_rust_counts(small)                                   # a lower tag never lowers the reply
+    assert (small.players, small.max_players) == (12, 100)

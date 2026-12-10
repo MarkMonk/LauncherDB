@@ -50,9 +50,12 @@ def verdict(claimed: int | None, steam: int | None, s: ListSummary | None) -> st
         return None
     if claimed <= (steam or 0) + config.INFLATION_MARGIN:
         return None  # not claiming more than Steam lists: nothing to settle
+    if s.count >= config.PLAYER_LIST_FULL:
+        return None       # a full reply (about 250 entries is all A2S carries) can't settle a bigger claim
     if s.count < claimed * config.PLAYER_LIST_MATCH:
         return "fake"     # the list is empty or far shorter than the claim
-    if s.count >= 10 and (s.zero_time > 0.5 * s.count or s.same_time > 0.6 * s.count):
+    if config.LIST_TIMING_CHECKS and s.count >= 10 and (
+            s.zero_time > 0.5 * s.count or s.same_time > 0.6 * s.count):
         return "fake"  # names present, but nobody has been connected, or all joined at once
     return "confirmed"
 
