@@ -206,3 +206,13 @@ async def test_rust_server_list_splits_without_maps(monkeypatch):
     servers = await steam.get_server_list(None)
     assert not any("\\map\\" in c for c in calls)   # Rust isn't split by map
     assert len(servers) == 9999 + 8000 + 3000
+
+
+def test_names_in_gbk_are_read_as_chinese_but_latin1_is_not():
+    from launcherdb import farms
+    from launcherdb.a2s import decode_text
+    assert decode_text("[老王]全服直连MOD".encode("gbk")) == "[老王]全服直连MOD"
+    assert farms.script_of(decode_text("全服MOD自动".encode("gbk"))) == "han"
+    assert decode_text("全服MOD".encode("utf-8")) == "全服MOD"            # UTF-8 untouched
+    for latin in ("Müller Ärger PvE", "Café Rust", "Pokéé x", "Señor Zombie"):
+        assert farms.script_of(decode_text(latin.encode("latin-1"))) is None

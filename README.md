@@ -60,8 +60,14 @@ What differs for 7 Days to Die (`sdtd.py`):
   by the API), and the useful ones become tags: `language:english`, `region:europe`,
   `difficulty:3`, `pvp:no_killing`, `eac`, `crossplay`, `password`, `modded`. A Discord link
   in the website or description fills `servers.discord`.
+- **Names in GBK.** Some Chinese servers send names in the older GBK encoding, which read as
+  UTF-8 gives replacement characters and slipped past the Chinese-name filter. `a2s.decode_text`
+  reads a name as GB18030 only when UTF-8 fails, every non-ASCII run is an even number of bytes
+  in 0xA1-0xFE, and the result has at least two Chinese characters; accented Latin-1 names fail
+  that test and are unchanged. Applies to every game.
 - **No official servers, no Workshop mods** (client mods are installed by hand or with a mod
-  launcher), so mod lists, DZSA and change notes are off, and every server is "community".
+  launcher), so mod lists, DZSA and change notes are off, and every server is "community" (also those
+  that don't answer the settings query).
 - **Listing farms.** Its public list has the same Chinese-named farms with implausible player
   counts as DayZ; the same farm, fake-network and name-script rules remove them.
 - **Steam list splits**: by the built-in and common pre-generated worlds (Navezgane,

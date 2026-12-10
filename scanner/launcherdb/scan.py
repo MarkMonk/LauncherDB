@@ -253,7 +253,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 cur, GAME, s.ip, s.query_port, s.game_port or (info.game_port if info else None),
                 s.steam_id or (str(info.steam_id) if info and info.steam_id else None),
                 name, map_raw, (info.version if info else s.version), now, answered=info is not None,
-                map_name=map_name, is_official=tags.official if tags else None,
+                map_name=map_name, is_official=tags.official if tags else (False if config.IS_SDTD else None),
                 tags=tags.tags if tags else None,
                 name_info=name_info, wiped_at=born, settings=r.settings,
             )

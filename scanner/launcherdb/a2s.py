@@ -6,6 +6,7 @@ DayZ servers use. Compressed split packets (GoldSource / bz2) are not supported.
 from __future__ import annotations
 
 import asyncio
+import re
 import struct
 from dataclasses import dataclass, field
 
@@ -49,6 +50,35 @@ class ServerInfo:
     rtt_ms: int | None = None   # reply time of the first request, from the scanner (see _query)
 
 
+_HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_GB_RUNS = re.compile(rb"[\x80-\xff]+")
+
+
+def decode_text(b: bytes) -> str:
+    """UTF-8, or GBK/GB18030 when the bytes are plainly Chinese text in that older encoding.
+
+    Some Chinese servers (seen on 7 Days to Die) send their names in GBK, which decodes as
+    UTF-8 to replacement characters, so the Chinese-name filter missed them. A name is read
+    as GB18030 only when UTF-8 fails, every run of non-ASCII bytes is an even length of bytes
+    in the GB2312 range (0xA1-0xFE, as Chinese characters are), and it gives at least two
+    Chinese characters. An accented European name in Latin-1 has single high bytes between
+    ASCII letters, so it fails the test and stays as before.
+    """
+    try:
+        return b.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    runs = _GB_RUNS.findall(b)
+    if runs and all(len(r) % 2 == 0 and min(r) >= 0xA1 for r in runs):
+        try:
+            g = b.decode("gb18030")
+        except UnicodeDecodeError:
+            g = None
+        if g is not None and len(_HAN.findall(g)) >= 2:
+            return g
+    return b.decode("utf-8", errors="replace")
+
+
 @dataclass
 class _Reader:
     data: bytes
@@ -78,7 +108,7 @@ class _Reader:
         return v
 
     def cstring(self) -> str:
-        return self.cstring_bytes().decode("utf-8", errors="replace")
+        return decode_text(self.cstring_bytes())
 
     def remaining(self) -> int:
         return len(self.data) - self.pos
