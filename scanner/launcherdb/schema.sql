@@ -410,3 +410,8 @@ CREATE TABLE IF NOT EXISTS api_usage (
     requests INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (key_id, date, endpoint)
 );
+
+-- Added 2026-12-10 (3): 7 Days to Die (schema sdtd). Its settings come from A2S_RULES.
+ALTER TABLE servers        ADD COLUMN IF NOT EXISTS settings    JSONB;        -- every rule as sent (7DTD)
+ALTER TABLE servers        ADD COLUMN IF NOT EXISTS settings_at TIMESTAMPTZ;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS settings    JSONB;

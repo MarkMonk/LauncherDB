@@ -53,3 +53,13 @@ def test_rust_tags():
     assert (t.wipe_schedule, t.pve, t.restarting, t.official, t.modded) == ("monthly", True, True, True, False)
     assert rust_tags.parse("", None).tags == []
     assert rust_tags.parse("born12", None).born is None          # not a real time
+
+
+def test_7dtd_settings():
+    from launcherdb import sdtd
+    t = sdtd.parse({"ServerDescription": "x", "ServerWebsiteURL": "https://discord.gg/abc", "region": "NorthAmericaEast",
+                    "Language": "English", "GameDifficulty": "5", "PlayerKillingMode": "3", "EACEnabled": "false",
+                    "AllowCrossplay": "True", "IsPasswordProtected": "False", "CurrentServerTime": "23999"})
+    assert t.discord == "discord.gg/abc" and t.day == 1 and t.crossplay and t.eac is False
+    assert t.tags == ["language:english", "region:northamericaeast", "difficulty:5", "pvp:everyone", "crossplay"]
+    assert t.official is False and sdtd.parse({}).tags == []

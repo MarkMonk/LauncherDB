@@ -32,7 +32,7 @@ SELECT s.id, c.checked_at, s.current_name, s.ip, s.game_port, s.query_port,
        s.is_official, sn.modded, sn.perspective, sn.password,
        i.country, s.tags, s.trust_score,
        s.wipe_date, s.wiped_at, s.restart_every_min, s.restart_at_min, s.discord, s.first_seen,
-       c.rtt_ms, m.n, sn.players_peak, w.avg
+       c.rtt_ms, m.n, sn.players_peak, w.avg, s.settings
 FROM player_checks c
 JOIN servers s ON s.id = c.server_id
 LEFT JOIN server_snapshots sn ON sn.server_id = s.id AND sn.date = (SELECT t FROM t)::date

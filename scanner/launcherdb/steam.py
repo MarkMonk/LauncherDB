@@ -99,9 +99,25 @@ RUST_SPLITS = [
 ]
 
 
+# 7 Days to Die: the built-in world and the common pre-generated ones first.
+SDTD_SPLIT_MAPS = ["Navezgane", "Pregen06k01", "Pregen06k02", "Pregen08k01", "Pregen08k02",
+                   "Pregen10k01", "Pregen10k02", "Pregen04k01"]
+GENERIC_SPLITS = [
+    ("\\noplayers\\1", "\\nor\\1\\noplayers\\1"),
+    ("\\password\\0", "\\nor\\1\\password\\0"),
+    ("\\secure\\1", "\\nor\\1\\secure\\1"),
+    ("\\linux\\1", "\\nor\\1\\linux\\1"),
+    ("\\dedicated\\1", "\\nor\\1\\dedicated\\1"),
+]
+
+
 def _plan() -> tuple[list[str], list[tuple[str, str]]]:
     """(maps to split on first, yes/no splits) for this game."""
-    return (SPLIT_MAPS, SPLITS) if config.IS_DAYZ else ([], RUST_SPLITS)
+    if config.IS_DAYZ:
+        return SPLIT_MAPS, SPLITS
+    if config.IS_SDTD:
+        return SDTD_SPLIT_MAPS, GENERIC_SPLITS
+    return [], RUST_SPLITS
 
 
 def _capped(n: int) -> bool:

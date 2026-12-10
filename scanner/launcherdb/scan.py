@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, names, networks,
-               playerlist, rdap, restarts, rust_tags, steam, totals, current)
+               playerlist, rdap, restarts, rust_tags, sdtd, steam, totals, current)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -26,6 +26,7 @@ class Result:
     rules_error: str | None = None
     farm: bool = False   # a sampled listing from a server farm: info only, not stored as a server
     plist: playerlist.ListSummary | None = None   # A2S_PLAYER summary (counts only)
+    settings: dict[str, str] | None = None   # 7 Days to Die: A2S_RULES as key/value settings
 
     @property
     def list_verdict(self) -> str | None:
@@ -38,8 +39,11 @@ def perspective(tags: str) -> str | None:
     return dayz_tags.parse(tags).perspective
 
 
-def parse_tags(raw: str | None, name: str | None):
-    """This game's tags: dayz_tags.DayZTags or rust_tags.RustTags (same core fields)."""
+def parse_tags(raw: str | None, name: str | None, settings: dict | None = None):
+    """This game's tags: dayz_tags.DayZTags, rust_tags.RustTags or sdtd.SdtdTags (same core
+    fields). 7 Days to Die's come from its settings (A2S_RULES), not the keywords."""
+    if config.IS_SDTD:
+        return sdtd.parse(settings) if settings else None
     if not raw:
         return None
     return dayz_tags.parse(raw) if config.IS_DAYZ else rust_tags.parse(raw, name)
@@ -97,14 +101,14 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
     """players: 'all' asks every answering server for its player list; 'occupied' those with
     players by either count or claiming more than Steam lists (restart times and the fake
     check); None never."""
-    want_rules = want_rules and not res.farm and config.IS_DAYZ   # mod lists: DayZ only
+    want_rules = want_rules and not res.farm and (config.IS_DAYZ or config.IS_SDTD)   # DayZ mods, 7DTD settings
     s = res.listed
     t = config.QUERY_TIMEOUT
     try:
         res.info = await _retry(lambda: a2s.query_info(s.ip, s.query_port, t), config.QUERY_RETRIES)
     except Exception:  # noqa: BLE001 - offline or not answering
         return
-    if not config.IS_DAYZ:
+    if config.IS_RUST:
         uncap_rust_counts(res.info)
     suspect = res.info.players > (s.players or 0) + config.INFLATION_MARGIN
     occupied = suspect or res.info.players > 0 or (s.players or 0) > 0
@@ -118,6 +122,9 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
         return
     try:
         raw = await _retry(lambda: a2s.query_rules(s.ip, s.query_port, t), config.QUERY_RETRIES)
+        if config.IS_SDTD:
+            res.settings = sdtd.decode(raw)
+            return
         decoded = dayz_rules.decode(raw)
         res.mods = [(m.workshop_id, m.name) for m in decoded.mods if m.workshop_id > 0]
         res.mods_source = "a2s"
@@ -231,11 +238,13 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
             s, info = r.listed, r.info
             raw_tags = info.keywords if info and info.keywords else s.gametype
             name = info.name if info else s.name
-            tags = parse_tags(raw_tags, name)
+            tags = parse_tags(raw_tags, name, r.settings)
             map_original = info.map if info else s.map
             map_raw = map_original.lower()
             map_name = display_map(map_raw, map_original, name)
             name_info = names.parse(name, now.date()) if name else None
+            if name_info is not None and getattr(tags, "discord", None) and not name_info.discord:
+                name_info = dataclasses.replace(name_info, discord=tags.discord)   # 7DTD website link
             born = getattr(tags, "born", None)
             if born and name_info is not None:   # Rust reports its last wipe exactly
                 name_info = dataclasses.replace(name_info, wipe_date=born.date(), wipe_source="born",
@@ -246,7 +255,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 name, map_raw, (info.version if info else s.version), now, answered=info is not None,
                 map_name=map_name, is_official=tags.official if tags else None,
                 tags=tags.tags if tags else None,
-                name_info=name_info, wiped_at=born,
+                name_info=name_info, wiped_at=born, settings=r.settings,
             )
             db.record_check(
                 cur, sid, now,

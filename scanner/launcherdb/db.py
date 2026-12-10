@@ -50,7 +50,7 @@ def finish_run(conn: psycopg.Connection, run_id: int, error: str | None = None, 
 
 def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id, name, map_, version,
                   now: dt.datetime, answered: bool, map_name=None, is_official=None, tags=None,
-                  name_info=None, wiped_at=None) -> int:
+                  name_info=None, wiped_at=None, settings=None) -> int:
     """`name_info` is a names.NameInfo parsed from the current name (Discord invite, wipe).
     `wiped_at`: the exact last wipe, where the server reports it (Rust's born tag)."""
     ni = name_info
@@ -58,11 +58,12 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
         """
         INSERT INTO servers (game, ip, query_port, game_port, steam_id, current_name, map, version,
                              first_seen, last_seen, last_answered, map_name, is_official, tags,
-                             discord, wipe_date, fresh_wipe_since, wiped_at)
+                             discord, wipe_date, fresh_wipe_since, wiped_at, settings, settings_at)
         VALUES (%(game)s, %(ip)s, %(qp)s, %(gp)s, %(sid)s, %(name)s, %(map)s, %(ver)s,
                 %(now)s, %(now)s, CASE WHEN %(ans)s THEN %(now)s::timestamptz END,
                 %(map_name)s, %(official)s, %(tags)s,
-                %(discord)s, %(wipe)s, CASE WHEN %(fresh)s THEN %(now)s::date END, %(wiped_at)s)
+                %(discord)s, %(wipe)s, CASE WHEN %(fresh)s THEN %(now)s::date END, %(wiped_at)s,
+                %(settings)s, CASE WHEN %(settings)s::jsonb IS NOT NULL THEN %(now)s END)
         ON CONFLICT (game, ip, query_port) DO UPDATE SET
             game_port     = COALESCE(EXCLUDED.game_port, servers.game_port),
             steam_id      = COALESCE(EXCLUDED.steam_id, servers.steam_id),
@@ -81,7 +82,9 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
             fresh_wipe_since = CASE WHEN NOT %(has_name)s THEN servers.fresh_wipe_since
                                     WHEN %(fresh)s THEN COALESCE(servers.fresh_wipe_since, EXCLUDED.fresh_wipe_since)
                                     END,
-            wiped_at      = COALESCE(EXCLUDED.wiped_at, servers.wiped_at)
+            wiped_at      = COALESCE(EXCLUDED.wiped_at, servers.wiped_at),
+            settings      = COALESCE(EXCLUDED.settings, servers.settings),
+            settings_at   = COALESCE(EXCLUDED.settings_at, servers.settings_at)
         RETURNING id, fresh_wipe_since
         """,
         {"game": game, "ip": ip, "qp": query_port, "gp": game_port, "sid": steam_id, "name": name,
@@ -89,7 +92,8 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
          "map_name": map_name, "official": is_official, "tags": tags or None,
          "has_name": bool(name) and ni is not None,
          "discord": ni.discord if ni else None, "wipe": ni.wipe_date if ni else None,
-         "fresh": bool(ni and ni.fresh_claim), "wiped_at": wiped_at},
+         "fresh": bool(ni and ni.fresh_claim), "wiped_at": wiped_at,
+         "settings": Jsonb(settings) if settings else None},
     )
     server_id, fresh_since = cur.fetchone()
     wipe = ((ni.wipe_date, ni.wipe_source) if ni and ni.wipe_date

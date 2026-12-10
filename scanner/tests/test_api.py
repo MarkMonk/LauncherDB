@@ -19,7 +19,7 @@ def client(monkeypatch):
     monkeypatch.setenv("API_OWNER_KEY", OWNER)
     c = db.connect()
     with c.cursor() as cur:
-        cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS rust CASCADE;")
+        cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS rust CASCADE; DROP SCHEMA IF EXISTS sdtd CASCADE;")
     c.commit()
     db.init_schema(c)
 
@@ -133,6 +133,8 @@ def test_history_stats_mods_and_rust(client):
     assert client.get("/v1/rust/servers", headers=H()).json()["total"] == 0
     assert client.get("/v1/rust/mods", headers=H()).status_code == 404
     assert client.get("/v1/minecraft/servers", headers=H()).status_code == 404
+    r = client.get("/v1/7dtd/servers", headers=H())               # no 7DTD scan yet: 503, not a crash
+    assert r.status_code == 503 and "No data" in r.json()["error"]
     games = {g["game"]: g for g in client.get("/v1/games", headers=H()).json()["games"]}
     assert games["dayz"]["servers"] == 3 and games["rust"]["servers"] == 0
     assert client.get("/v1/dayz/admin/providers", headers=H()).status_code == 200

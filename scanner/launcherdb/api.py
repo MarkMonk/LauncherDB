@@ -34,6 +34,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader, APIKeyQuery
+import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
@@ -63,10 +64,18 @@ def _pool(game: str) -> ConnectionPool:
     return _pools[game]
 
 
+class NoData(HTTPException):
+    def __init__(self, game: str):
+        super().__init__(503, f"No data for {game} yet: its scanner hasn't finished a first scan")
+
+
 def _rows(game: str, sql: str, params: dict | tuple | None = None) -> list[dict]:
-    with _pool(game).connection() as conn, conn.cursor() as cur:
-        cur.execute(sql, params)
-        return cur.fetchall() if cur.description else []
+    try:
+        with _pool(game).connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.fetchall() if cur.description else []
+    except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
+        raise NoData(game) from None
 
 
 def _one(game: str, sql: str, params=None) -> dict | None:
@@ -282,6 +291,7 @@ def server_out(r: dict, now: dt.datetime) -> dict:
         "peak_today": r["peak_today"],
         "players_avg_7d": None if r["players_avg_7d"] is None else round(r["players_avg_7d"], 1),
         "checked_at": r["checked_at"],
+        **({"settings": r["settings"]} if r.get("settings") else {}),
     }
 
 
@@ -350,6 +360,8 @@ def health():
         try:
             r = _one(g, "SELECT max(checked_at) AS last_check FROM server_current")
             out["games"][g] = {"last_check": r["last_check"] if r else None}
+        except NoData:
+            out["games"][g] = {"last_check": None, "note": "no data yet"}
         except Exception:  # noqa: BLE001
             out["ok"] = False
             out["games"][g] = {"error": "database unavailable"}
@@ -361,10 +373,13 @@ def games(request: Request, key: Key = Depends(require_key)):
     def build():
         out = []
         for g, info in config.GAMES.items():
-            r = _one(g, """SELECT max(checked_at) AS last_check, count(*) AS servers,
-                                  count(*) FILTER (WHERE players > 0) AS servers_with_players,
-                                  coalesce(sum(players), 0) AS players
-                           FROM server_current""") or {}
+            try:
+                r = _one(g, """SELECT max(checked_at) AS last_check, count(*) AS servers,
+                                      count(*) FILTER (WHERE players > 0) AS servers_with_players,
+                                      coalesce(sum(players), 0) AS players
+                               FROM server_current""") or {}
+            except NoData:
+                r = {"last_check": None, "servers": 0, "servers_with_players": 0, "players": 0}
             out.append({"game": g, "name": info["name"], **r})
         return {"games": out}
     return answer(request, build)
@@ -437,7 +452,7 @@ def _server_or_404(g: str, sid: int, key: Key) -> dict:
                               NULL::bool AS password, NULL::text AS country, s.tags, s.trust_score,
                               s.wipe_date, s.wiped_at, s.restart_every_min, s.restart_at_min, s.discord,
                               s.first_seen, NULL::smallint AS rtt_ms, NULL::int AS mods,
-                              NULL::int AS peak_today, NULL::real AS players_avg_7d
+                              NULL::int AS peak_today, NULL::real AS players_avg_7d, s.settings
                        FROM servers s WHERE s.id = %s""", (sid,))
     if r is None:
         raise HTTPException(404, "No such visible server")
