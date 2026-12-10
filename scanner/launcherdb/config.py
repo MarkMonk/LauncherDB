@@ -49,6 +49,8 @@ PLAYER_LIST_FULL = _int("PLAYER_LIST_FULL", 240)
 # DayZ's fake lists show everyone joined at once or never connected. Rust servers (Rustoria,
 # Rusticated) report join times differently, so the timing test is DayZ-only.
 LIST_TIMING_CHECKS = os.environ.get("LIST_TIMING_CHECKS", "1" if IS_DAYZ else "0").strip() not in ("0", "false", "no", "")
+# Backup folder, mounted read-only, so the status report can show the newest dumps (optional).
+BACKUP_DIR = os.environ.get("BACKUP_DIR", "/backups")
 # Status report in the log: after every check and import, plus every N minutes (0 = off).
 # Both scanners share the log reader's ~1 MB window, so the timed report is off by default.
 STATUS_EVERY_MIN = _int("STATUS_EVERY_MIN", 0)
@@ -125,6 +127,10 @@ BM_MIN_TRUST = _int("BM_MIN_TRUST", 80)                     # only servers our o
 BM_MAX_SERVERS = _int("BM_MAX_SERVERS", 4000)               # per run, busiest first
 BM_LIST_PAGES = _int("BM_LIST_PAGES", 80)                   # DayZ list pages (100 each) to match IDs
 BM_SEARCH_UNMATCHED = os.environ.get("BM_SEARCH_UNMATCHED", "1").strip() not in ("0", "false", "no", "")
+# Workshop change-note pages: Steam has refused them (HTTP 429) from the VPS for days and the
+# crawl sits in back-off for hours, so it is off unless switched on. Mod update dates still
+# come from the daily Workshop details check.
+CHANGELOG_ENABLED = os.environ.get("CHANGELOG_ENABLED", "0").strip() not in ("0", "false", "no", "")
 CHANGELOG_TOP_MODS = _int("CHANGELOG_TOP_MODS", 300)
 CHANGELOG_MAX_PAGES = _int("CHANGELOG_MAX_PAGES", 30)       # 10 entries a page
 CHANGELOG_DELAY = _float("CHANGELOG_DELAY", 30)             # seconds between page requests (doubles on refusal)

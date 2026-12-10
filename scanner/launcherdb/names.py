@@ -16,6 +16,9 @@ import datetime as dt
 import re
 from dataclasses import dataclass
 
+# Bump when parsing changes, so stored names are re-read once at the next start-up.
+PARSER_VERSION = "2"
+
 _DISCORD = re.compile(
     r"(?:discord(?:app)?\s*[.\s]\s*(?:gg|com\s*/\s*invite)|dsc\s*\.\s*gg)\s*/\s*([A-Za-z0-9-]{2,32})",
     re.I,

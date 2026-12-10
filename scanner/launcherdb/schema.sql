@@ -415,3 +415,10 @@ CREATE TABLE IF NOT EXISTS api_usage (
 ALTER TABLE servers        ADD COLUMN IF NOT EXISTS settings    JSONB;        -- every rule as sent (7DTD)
 ALTER TABLE servers        ADD COLUMN IF NOT EXISTS settings_at TIMESTAMPTZ;
 ALTER TABLE server_current ADD COLUMN IF NOT EXISTS settings    JSONB;
+
+-- Small key/value settings the scanner keeps for itself (e.g. which name-parser version last
+-- re-read the stored names, so a restart doesn't redo it).
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);

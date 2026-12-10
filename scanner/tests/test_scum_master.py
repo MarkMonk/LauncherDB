@@ -82,3 +82,22 @@ async def test_fetch_falls_back_to_the_next_proxy(monkeypatch):
     assert asked == ["a", "b"] and [s.query_port for s in listed] == [7777, 7780]
     info = scum_master.info_for(listed[0])
     assert (info.players, info.max_players, info.version, info.keywords) == (7, 64, "1.3.4.0.160241", "playstyle:2")
+
+
+@pytest.mark.asyncio
+async def test_the_proxy_that_worked_is_asked_first_next_time(monkeypatch):
+    from launcherdb import config
+    monkeypatch.setattr(config, "SCUM_MASTER_SERVERS", ["a:405", "b:405"])
+    monkeypatch.setattr(scum_master, "_good", None)
+    asked = []
+
+    async def ask(host, port, timeout):
+        asked.append(host)
+        if host == "a":
+            raise asyncio.TimeoutError()
+        return reply(record())
+
+    monkeypatch.setattr(scum_master, "_ask", ask)
+    await scum_master.fetch()
+    await scum_master.fetch()
+    assert asked == ["a", "b", "b"]

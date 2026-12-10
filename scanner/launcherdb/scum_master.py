@@ -151,14 +151,21 @@ async def _ask(host: str, port: int, timeout: float) -> bytes:
         writer.close()
 
 
+_good: str | None = None   # the proxy that answered last time is asked first
+
+
 async def fetch() -> list[Record]:
-    """The full list from the first proxy that answers with a well-formed reply."""
+    """The full list from the first proxy that answers with a well-formed reply (the one that
+    worked last time first: proxy-1 has been timing out)."""
+    global _good
     errors = []
-    for addr in config.SCUM_MASTER_SERVERS:
+    order = sorted(config.SCUM_MASTER_SERVERS, key=lambda a: a != _good)
+    for addr in order:
         host, _, port = addr.rpartition(":")
         try:
             recs = parse(await _ask(host, int(port), config.SCUM_MASTER_TIMEOUT))
             log.info("SCUM master list from %s: %d servers", addr, len(recs))
+            _good = addr
             return recs
         except Exception as e:  # noqa: BLE001 - try the next proxy
             errors.append(f"{addr}: {type(e).__name__}: {e}")

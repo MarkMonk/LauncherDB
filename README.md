@@ -16,12 +16,21 @@ Phase 3 has started: the API is live (below); the public stats website comes nex
 | `scanner-7dtd` | 7 Days to Die: `GAME=7dtd`, schema `sdtd`. Full scan 07:17 UTC, light checks at :37 on odd hours. |
 | `scanner-scum` | SCUM: `GAME=scum`, schema `scum`. Full scan 08:52 UTC, light checks at :22 on odd hours. |
 | `api` | The API (below), every game, port 80 until the domain is set up. |
-| `backup` | Compressed `pg_dump` every day at 03:30 UTC into `/var/backups/dayz` on the host, kept 14 days. |
+| `backup` | Compressed `pg_dump` every day at 03:30 UTC (and at start-up if none is under a day old) into `/var/backups/dayz` on the host, checked with `gzip -t`, kept 14 days. With `OFFSITE_*` set, each dump is also copied to an S3-compatible bucket (Cloudflare R2 by default) and kept there 30 days. Results go to `last-backup.txt` / `offsite-last.txt`, which the status report shows. |
 
 ### Games
 
-The status report is logged at start-up and after every check and import
-(`STATUS_EVERY_MIN` adds a timed one): both scanners share the log reader's ~1 MB window.
+Logging is sized for the Hostinger log reader, which returns only about 300 lines across all
+services: after every check and import (and at start-up) each scanner logs a one-line
+`LAUNCHERDB_SUMMARY_<GAME>` (totals, latest check, last runs, database and table sizes, newest
+backups); the full report (`LAUNCHERDB_STATUS`, `LAUNCHERDB_STATUS_<GAME>`, 50-130 KB) only
+after the daily full scan. `STATUS_EVERY_MIN` adds a timed full report. Redeploying recreates
+the containers and clears their logs, so save the logs first.
+
+Workshop change-note pages (`workshop_history.py`) are off by default (`CHANGELOG_ENABLED=1`
+turns them on): Steam refuses them from the VPS (HTTP 429). Mod update dates still come from
+the daily Workshop details check. Stored names are re-read only when `names.PARSER_VERSION`
+changes (kept in the `meta` table).
 
 One scanner process per game (`GAME=dayz`, the default, `GAME=rust`, `GAME=7dtd` or `GAME=scum`). Each game
 has its own copy of every table in its own PostgreSQL schema: DayZ in `public` (where it always

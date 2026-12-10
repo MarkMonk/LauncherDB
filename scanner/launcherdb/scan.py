@@ -222,8 +222,8 @@ async def _list_servers(client: httpx.AsyncClient):
     farm_listings = sum(f.count for f in farm_map.values())
     real_scripts = Counter(farms.script_of(s.name) for s in real + excluded)
     farm_scripts = sum((f.scripts for f in farm_map.values()), Counter())
-    log.info("Steam lists %d entries: %d real servers, %d farm listings on %d farm IPs",
-             len(listed_all), len(real), farm_listings, len(farm_map))
+    log.info("%s lists %d entries: %d real servers, %d farm listings on %d farm IPs",
+             "SCUM's master list" if config.IS_SCUM else "Steam", len(listed_all), len(real), farm_listings, len(farm_map))
     log.info("Names in Chinese characters: %d real servers, %d farm listings "
              "(Japanese kana: %d / %d, Korean: %d / %d)",
              real_scripts["han"], farm_scripts["han"], real_scripts["kana"], farm_scripts["kana"],
@@ -297,7 +297,10 @@ async def full_scan() -> None:
                          0 if config.IS_SCUM else config.QUERY_RATE, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             decoded = sum(1 for r in results if r.mods_source == "a2s")
-            log.info("%d answered, %d mod lists decoded from A2S", answered, decoded)
+            if config.IS_DAYZ:
+                log.info("%d answered, %d mod lists decoded from A2S", answered, decoded)
+            else:
+                log.info("%d answered", answered)
             if config.IS_SCUM:   # what the master record's undocumented fields look like
                 scum.log_fields(results)
 

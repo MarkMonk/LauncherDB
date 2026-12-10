@@ -496,6 +496,7 @@ def collect() -> dict:
             diag = _diagnostics(cur)
             hosts = _hosting(cur)
             hist = _history(cur)
+            store = storage(cur)
     finally:
         conn.close()
 
@@ -504,15 +505,83 @@ def collect() -> dict:
         "totals": totals, "latest_check": latest, "runs": runs, "days": days,
         "top_mods": top_mods, "maps": maps, "perspective": persp, "kinds": kinds, "trust": trust,
         "farms": farm_totals, "hosting": hosts, "diagnostics": diag, "real_server_name_scripts": names,
-        "history": hist,
+        "history": hist, "storage": store,
         "game": config.GAME,
     }
     return json.loads(json.dumps(data, default=_jsonable))
 
 
-def log_status() -> None:
+def storage(cur) -> dict:
+    """Database size (whole database and this game's schema, biggest tables) and the newest
+    backups, if the backup folder is mounted (BACKUP_DIR, read-only)."""
+    import os
+    out = {"database_mb": _rows(cur, "SELECT round(pg_database_size(current_database()) / 1048576.0) AS mb")[0]["mb"]}
+    out["schemas_mb"] = _rows(cur, """
+        SELECT n.nspname AS schema, round(sum(pg_total_relation_size(c.oid)) / 1048576.0) AS mb
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind = 'r' AND n.nspname IN ('public', 'rust', 'sdtd', 'scum')
+        GROUP BY 1 ORDER BY 2 DESC""")
+    out["biggest_tables_mb"] = _rows(cur, """
+        SELECT c.relname AS "table", round(pg_total_relation_size(c.oid) / 1048576.0) AS mb,
+               c.reltuples::bigint AS rows_estimate
+        FROM pg_class c WHERE c.relkind = 'r' AND c.relnamespace = to_regnamespace(current_schema())
+        ORDER BY pg_total_relation_size(c.oid) DESC LIMIT 6""")
+    d = config.BACKUP_DIR
+    if d and os.path.isdir(d):
+        files = sorted((f for f in os.listdir(d) if f.startswith("launcherdb-") and f.endswith(".sql.gz")),
+                       reverse=True)
+        info = []
+        for f in files[:3]:
+            st = os.stat(os.path.join(d, f))
+            info.append({"file": f, "mb": round(st.st_size / 1048576, 1),
+                         "written": dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc).isoformat(timespec="minutes")})
+        b = {"count": len(files), "total_mb": round(sum(os.path.getsize(os.path.join(d, f)) for f in files) / 1048576),
+             "newest": info}
+        for name in ("last-backup.txt", "offsite-last.txt"):
+            p = os.path.join(d, name)
+            if os.path.exists(p):
+                b[name.split(".")[0].replace("-", "_")] = open(p, encoding="utf-8", errors="replace").read().strip()[:300]
+        out["backups"] = b
+    return out
+
+
+def summary() -> dict:
+    """The short version: totals, the latest check, the latest runs and storage."""
+    conn = db.connect()
     try:
-        marker = MARKER if config.IS_DAYZ else f"LAUNCHERDB_STATUS_{config.GAME.upper()} "
-        log.info(marker + json.dumps(collect(), separators=(",", ":")))
+        with conn.cursor() as cur:
+            s = {"generated_at": dt.datetime.now(dt.timezone.utc).isoformat(), "game": config.GAME}
+            s["totals"] = _rows(cur, """
+                SELECT count(*) AS servers_known,
+                       count(*) FILTER (WHERE last_seen > now() - interval '24 hours') AS listed_24h,
+                       count(*) FILTER (WHERE last_answered > now() - interval '24 hours') AS answered_24h
+                FROM servers WHERE excluded IS NULL""")[0]
+            s["latest_check"] = _rows(cur, """
+                WITH last AS (SELECT max(checked_at) AS t FROM player_checks)
+                SELECT (SELECT t FROM last) AS checked_at, count(*) AS servers,
+                       count(*) FILTER (WHERE online) AS online,
+                       coalesce(sum(CASE WHEN list_verdict = 'confirmed' THEN a2s_players
+                                         ELSE LEAST(coalesce(a2s_players, steam_players),
+                                                    coalesce(steam_players, a2s_players)) END), 0) AS players
+                FROM player_checks WHERE checked_at = (SELECT t FROM last)""")[0]
+            s["runs"] = _rows(cur, """
+                SELECT id, kind, started_at, finished_at, servers_listed, servers_answered, error
+                FROM scan_runs ORDER BY id DESC LIMIT 3""")
+            s["storage"] = storage(cur)
+        return s
+    finally:
+        conn.close()
+
+
+def log_status(full: bool = False) -> None:
+    """full: the whole report (once a day, after the full scan; ~50-130 KB). Otherwise a short
+    summary, so the log reader's window (about 300 lines) keeps the check lines."""
+    try:
+        if full:
+            marker = MARKER if config.IS_DAYZ else f"LAUNCHERDB_STATUS_{config.GAME.upper()} "
+            log.info(marker + json.dumps(collect(), separators=(",", ":")))
+        else:
+            log.info(f"LAUNCHERDB_SUMMARY_{config.GAME.upper()} "
+                     + json.dumps(summary(), separators=(",", ":"), default=_jsonable))
     except Exception:  # noqa: BLE001 - status must never break scanning
         log.exception("Could not build status summary")

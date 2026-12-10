@@ -932,3 +932,39 @@ async def test_scum_check_reads_the_master_list_into_its_own_schema(conn, monkey
         cur.execute("SELECT count(*) FROM public.servers")
         assert cur.fetchone()[0] == 0
     sc.close()
+
+
+def test_status_summary_storage_and_backups(conn, tmp_path, monkeypatch, caplog):
+    import logging
+    from launcherdb import config, status
+    (tmp_path / "launcherdb-2026-12-09.sql.gz").write_bytes(b"x" * 2048)
+    (tmp_path / "launcherdb-2026-12-10.sql.gz").write_bytes(b"x" * 4096)
+    (tmp_path / "last-backup.txt").write_text("2026-12-10T03:30Z ok launcherdb-2026-12-10.sql.gz 1 MB\n")
+    monkeypatch.setattr(config, "BACKUP_DIR", str(tmp_path))
+    s = status.summary()
+    b = s["storage"]["backups"]
+    assert b["count"] == 2 and b["newest"][0]["file"] == "launcherdb-2026-12-10.sql.gz"
+    assert b["last_backup"].endswith("1 MB") and "offsite_last" not in b
+    assert s["storage"]["database_mb"] >= 0 and any(t["table"] == "servers" for t in s["storage"]["biggest_tables_mb"])
+    with caplog.at_level(logging.INFO):
+        status.log_status()
+        status.log_status(full=True)
+    lines = [r.getMessage() for r in caplog.records]
+    assert any(m.startswith("LAUNCHERDB_SUMMARY_DAYZ {") and len(m) < 5000 for m in lines)
+    assert any(m.startswith("LAUNCHERDB_STATUS {") and '"storage"' in m for m in lines)
+
+
+def test_names_reparsed_once_per_parser_version_and_7dtd_labels(conn, monkeypatch):
+    from launcherdb import db, main, names
+    assert db.meta_get(conn, "names_version") is None
+    main._history_catch_up(conn)
+    assert db.meta_get(conn, "names_version") == names.PARSER_VERSION
+    calls = []
+    monkeypatch.setattr(db, "refresh_names", lambda c, d: calls.append(1) or 0)
+    main._history_catch_up(conn)
+    assert calls == []                                   # same version: not re-read
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       VALUES ('7dtd', '9.9.9.9', 26900, now(), now())""")
+    conn.commit()
+    assert db.label_unknown_community(conn) == 1 and db.label_unknown_community(conn) == 0

@@ -412,6 +412,29 @@ def seed_mod_history(conn) -> tuple[int, int]:
     return daily, updates
 
 
+def meta_get(conn, key: str) -> str | None:
+    with conn.cursor() as cur:
+        cur.execute("SELECT value FROM meta WHERE key = %s", (key,))
+        r = cur.fetchone()
+    return r[0] if r else None
+
+
+def meta_set(conn, key: str, value: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO meta (key, value) VALUES (%s, %s) "
+                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (key, value))
+    conn.commit()
+
+
+def label_unknown_community(conn) -> int:
+    """Games with no official servers (7 Days to Die): servers stored without a kind."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE servers SET is_official = false WHERE is_official IS NULL")
+        n = cur.rowcount
+    conn.commit()
+    return n
+
+
 def refresh_names(conn, today: dt.date) -> int:
     """Re-parse stored current names (after a parser change, or on first run)."""
     from . import names
@@ -422,7 +445,7 @@ def refresh_names(conn, today: dt.date) -> int:
         for sid, name in cur.fetchall():
             ni = names.parse(name, today)
             rows.append((ni.discord, ni.wipe_date, ni.fresh_claim, today, sid))
-        cur.executemany("""UPDATE servers SET discord = %s,
+        cur.executemany("""UPDATE servers SET discord = coalesce(%s, discord),
                                wipe_date = CASE WHEN %s::date IS NULL THEN wipe_date
                                                 ELSE GREATEST(%s::date, wipe_date) END,
                                fresh_wipe_since = CASE WHEN %s THEN coalesce(fresh_wipe_since, %s) END

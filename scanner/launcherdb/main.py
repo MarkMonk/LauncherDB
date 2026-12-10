@@ -34,7 +34,7 @@ def _run(kind: str) -> None:
         asyncio.run(scan.full_scan() if kind == "full" else scan.light_check())
     finally:
         _lock.release()
-    status.log_status()
+    status.log_status(full=kind == "full")
 
 
 def _imports() -> None:
@@ -64,10 +64,10 @@ def _imports() -> None:
                 c.close()
 
         jobs = [one("BattleMetrics history", battlemetrics.backfill)]
-        if config.IS_DAYZ:   # Workshop mods are DayZ's
+        if config.IS_DAYZ and config.CHANGELOG_ENABLED:   # Workshop mods are DayZ's
             jobs.insert(0, one("Workshop change notes", workshop_history.backfill))
         results = await asyncio.gather(*jobs)
-        return (results[0], results[1]) if config.IS_DAYZ else ({}, results[0])
+        return (results[0], results[1]) if len(results) == 2 else ({}, results[0])
 
     try:
         conn = db.connect()
@@ -86,7 +86,8 @@ def _imports_pending() -> bool:
     from . import battlemetrics, workshop_history
     conn = db.connect()
     try:
-        return (config.IS_DAYZ and bool(workshop_history.top_mods(conn, config.CHANGELOG_TOP_MODS))) or \
+        return (config.IS_DAYZ and config.CHANGELOG_ENABLED
+                and bool(workshop_history.top_mods(conn, config.CHANGELOG_TOP_MODS))) or \
             (config.BM_ENABLED and bool(battlemetrics.candidates(conn)))
     finally:
         conn.close()
@@ -119,11 +120,16 @@ def _full_scan_done_today() -> bool:
 
 def _history_catch_up(conn) -> None:
     """Fill history tables from data already stored (idempotent, safe to run every start)."""
-    from . import restarts, totals
+    from . import names, restarts, totals
     now = dt.datetime.now(dt.timezone.utc)
     try:
         daily, updates = db.seed_mod_history(conn)
-        n = db.refresh_names(conn, now.date())
+        n = db.refresh_names(conn, now.date()) if db.meta_get(conn, "names_version") != names.PARSER_VERSION else 0
+        db.meta_set(conn, "names_version", names.PARSER_VERSION)
+        if config.IS_SDTD:   # servers stored before 7DTD got its community label
+            fixed = db.label_unknown_community(conn)
+            if fixed:
+                log.info("Labelled %d 7 Days to Die servers community (no kind before)", fixed)
         filled = totals.backfill(conn)
         from . import current
         current.refresh(conn)
@@ -162,7 +168,7 @@ def serve() -> None:
         sched.add_job(status.log_status, "interval", minutes=config.STATUS_EVERY_MIN, id="status",
                       max_instances=1, coalesce=True, next_run_time=dt.datetime.now(dt.timezone.utc))
     else:
-        status.log_status()   # once at start-up; then after every check and import
+        status.log_status()   # summary at start-up and after every check and import; full after full scans
     sched.add_job(_imports, CronTrigger.from_crontab(config.IMPORTS_CRON, timezone="UTC"),
                   id="imports", max_instances=1, coalesce=True)
     if _imports_pending():

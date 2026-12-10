@@ -38,6 +38,8 @@ services:
       QUERY_RATE: ${QUERY_RATE:-25}
       FULL_SCAN_CRON: ${FULL_SCAN_CRON:-7 4 * * *}
       LIGHT_CHECK_CRON: ${LIGHT_CHECK_CRON:-37 */2 * * *}
+    volumes:
+      - /var/backups/dayz:/backups:ro   # so the status report can show the newest dumps
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
@@ -139,24 +141,51 @@ services:
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      # Off-site copies (Cloudflare R2 by default; any S3-compatible store): set OFFSITE_BUCKET,
+      # OFFSITE_ENDPOINT and the two keys in the project environment. Empty = local only.
+      OFFSITE_BUCKET: ${OFFSITE_BUCKET:-}
+      OFFSITE_KEEP_DAYS: ${OFFSITE_KEEP_DAYS:-30}
+      RCLONE_CONFIG_OFFSITE_TYPE: s3
+      RCLONE_CONFIG_OFFSITE_PROVIDER: ${OFFSITE_PROVIDER:-Cloudflare}
+      RCLONE_CONFIG_OFFSITE_ENDPOINT: ${OFFSITE_ENDPOINT:-}
+      RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID: ${OFFSITE_ACCESS_KEY_ID:-}
+      RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: ${OFFSITE_SECRET_ACCESS_KEY:-}
+      RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET: "true"
     volumes:
       - /var/backups/dayz:/backups
-    # Nightly compressed dump at about 03:30 UTC; dumps older than KEEP_DAYS are removed.
+    # Nightly compressed dump at about 03:30 UTC (and one at start-up if none is under a day
+    # old), checked with gzip -t; results in last-backup.txt / offsite-last.txt for the status
+    # report. Dumps older than KEEP_DAYS are removed here, OFFSITE_KEEP_DAYS off-site.
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        set -o pipefail
         echo "backup service started; dumps run daily at 03:30 UTC"
-        while true; do
-          if [ "$$(date -u +%H%M)" = "0330" ]; then
-            f=/backups/launcherdb-$$(date -u +%Y-%m-%d).sql.gz
-            if pg_dump -h postgres -U launcherdb launcherdb | gzip > "$$f.tmp"; then
-              mv "$$f.tmp" "$$f" && echo "backup ok: $$f"
-            else
-              rm -f "$$f.tmp"; echo "backup FAILED"
-            fi
-            find /backups -name 'launcherdb-*.sql.gz' -mtime +$$KEEP_DAYS -delete
-            sleep 61
+        [ -n "$$OFFSITE_BUCKET" ] && { apk add -q --no-cache rclone && echo "off-site copies to $$OFFSITE_BUCKET" || echo "off-site: rclone install failed"; }
+        offsite() {
+          [ -n "$$OFFSITE_BUCKET" ] || return 0
+          if rclone copy "$$1" "offsite:$$OFFSITE_BUCKET/launcherdb/" 2>/tmp/rc.err; then
+            rclone delete --min-age "$${OFFSITE_KEEP_DAYS}d" "offsite:$$OFFSITE_BUCKET/launcherdb/" 2>>/tmp/rc.err
+            m="$$(date -u +%FT%RZ) ok $$(basename $$1)"
+          else
+            m="$$(date -u +%FT%RZ) FAILED $$(basename $$1): $$(tail -c 200 /tmp/rc.err)"
           fi
+          echo "off-site: $$m"; echo "$$m" > /backups/offsite-last.txt
+        }
+        dump() {
+          f=/backups/launcherdb-$$(date -u +%Y-%m-%d).sql.gz
+          if pg_dump -h postgres -U launcherdb launcherdb | gzip > "$$f.tmp" && gzip -t "$$f.tmp"; then
+            mv "$$f.tmp" "$$f"; m="$$(date -u +%FT%RZ) ok $$(basename $$f) $$(du -m $$f | cut -f1) MB"
+            echo "backup $$m"; echo "$$m" > /backups/last-backup.txt; offsite "$$f"
+          else
+            rm -f "$$f.tmp"; m="$$(date -u +%FT%RZ) FAILED"; echo "backup $$m"; echo "$$m" > /backups/last-backup.txt
+          fi
+          find /backups -name 'launcherdb-*.sql.gz' -mtime +$$KEEP_DAYS -delete
+        }
+        if [ -z "$$(find /backups -name 'launcherdb-*.sql.gz' -mtime -1)" ]; then dump
+        else offsite "$$(ls -1 /backups/launcherdb-*.sql.gz | tail -1)"; fi
+        while true; do
+          if [ "$$(date -u +%H%M)" = "0330" ]; then dump; sleep 61; fi
           sleep 30
         done
 
