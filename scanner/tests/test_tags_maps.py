@@ -74,5 +74,5 @@ def test_scum_names():
     assert t.tags == ["pvp-pve", "vanilla", "roleplay", "loot:x2.5"] and t.loot == 2.5 and t.official is False
     assert scum.parse(None, "", "Hard Core 5x PvP").tags == ["pvp", "hardcore", "loot:x5"]
     assert scum.parse(None, "", "Server 1 of 64x").tags == []             # 64x isn't a loot multiplier
-    assert scum.parse({"Discord": "https://discord.gg/abc"}, "", "x").discord == "discord.gg/abc"
-    assert scum.parse(None, "pvp:on,region:eu,junk", "n").tags == ["pvp:on", "region:eu"]
+    assert scum.parse(None, "playstyle:-1", "n").tags == ["playstyle:-1"]
+    assert scum.parse(None, "playstyle:2", "n").tags == ["playstyle:2"]

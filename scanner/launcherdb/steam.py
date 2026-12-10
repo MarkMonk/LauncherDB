@@ -186,7 +186,11 @@ class _Lister:
 
 async def get_server_list(client: httpx.AsyncClient) -> list[ListedServer]:
     """Every server of this game Steam knows about. Requests are split by map (DayZ), then
-    by yes/no filters, until none hits Steam's per-request cap."""
+    by yes/no filters, until none hits Steam's per-request cap. SCUM isn't on Steam's list:
+    its servers come from its own master list (scum_master.py)."""
+    if config.IS_SCUM:
+        from . import scum_master
+        return await scum_master.listed()
     lister = _Lister(client)
     split_maps, splits = _plan()
     base = f"\\appid\\{config.APP_ID}"

@@ -36,7 +36,13 @@ IS_DAYZ = GAME == "dayz"   # Workshop mods, DZSA, A2S_RULES mod lists, DayZ tags
 IS_RUST = GAME == "rust"   # keyword tags, uncapped player counts from cp/mp
 IS_SDTD = GAME == "7dtd"   # server settings from A2S_RULES (see sdtd.py)
 IS_SCUM = GAME == "scum"   # official servers by name, tags from names, A2S_RULES kept (see scum.py)
-WANTS_SETTINGS = IS_SDTD or IS_SCUM   # A2S_RULES stored as servers.settings
+WANTS_SETTINGS = IS_SDTD or IS_SCUM   # servers.settings: A2S_RULES (7DTD), the master record (SCUM)
+# SCUM's own server list (see scum_master.py): proxies tried in order, host:port.
+SCUM_MASTER_SERVERS = [x.strip() for x in os.environ.get(
+    "SCUM_MASTER_SERVERS",
+    "proxy-1.scum.masterserver.info:405,proxy-2.scum.masterserver.info:405,proxy-3.scum.masterserver.info:405",
+).split(",") if x.strip()]
+SCUM_MASTER_TIMEOUT = _float("SCUM_MASTER_TIMEOUT", 10)
 # A player list of this many entries or more is "full": A2S can't carry many more (about 250),
 # so it neither confirms nor disproves a bigger claim.
 PLAYER_LIST_FULL = _int("PLAYER_LIST_FULL", 240)

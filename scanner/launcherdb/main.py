@@ -109,7 +109,7 @@ def _full_scan_done_today() -> bool:
     conn = db.connect()
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT 1 FROM scan_runs WHERE kind = 'full' AND error IS NULL "
+            "SELECT 1 FROM scan_runs WHERE kind = 'full' AND error IS NULL AND servers_listed > 0 "
             "AND finished_at >= date_trunc('day', now()) LIMIT 1"
         )
         done = cur.fetchone() is not None

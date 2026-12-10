@@ -891,49 +891,43 @@ async def test_7dtd_check_reads_settings_into_its_own_schema(conn, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_scum_check_finds_officials_and_name_tags_in_its_own_schema(conn, monkeypatch):
-    from launcherdb import a2s, config, db, scan, steam
+async def test_scum_check_reads_the_master_list_into_its_own_schema(conn, monkeypatch):
+    from launcherdb import a2s, config, db, scan, scum_master
+    from tests.test_scum_master import record, reply
     for k, v in {"GAME": "scum", "IS_DAYZ": False, "IS_RUST": False, "IS_SDTD": False, "IS_SCUM": True,
                  "WANTS_SETTINGS": True, "APP_ID": 513710, "DB_SCHEMA": "scum", "BM_GAME": "scum",
-                 "QUERY_RATE": 0}.items():
+                 "QUERY_RATE": 0, "SCUM_MASTER_SERVERS": ["proxy:405"]}.items():
         monkeypatch.setattr(config, k, v)
     monkeypatch.setattr(scan, "GAME", "scum")
     sc = db.connect()
     db.init_schema(sc)
-    listed = [steam.ListedServer("4.4.4.4", 20098, 20096, "44", "SCUM Server Official Beginner #1 - Europe",
-                                 "SCUM", "1.1", 40, 64, ""),
-              steam.ListedServer("4.4.4.5", 7779, 7777, "45", "[EU] Wasteland | PVE | x3 Loot | discord.gg/wl",
-                                 "SCUM", "1.1", 55, 128, "")]
-    rules = {"4.4.4.4": [], "4.4.4.5": [(b"ServerDescription", b"Friendly PvE")]}
+    blob = reply(record(b"SCUM Server Official Beginner #1 - Europe", True, 20098, 40, 64, (4, 4, 4, 4), cls=0),
+                 record(b"[EU] Wasteland | PVE | x3 Loot | discord.gg/wl", False, 7777, 55, 128, (4, 4, 4, 5)))
 
-    async def fake_list(client):
-        return listed
+    async def ask(host, port, timeout):
+        return blob
 
-    async def fake_info(host, port, timeout=2.5):
-        ls = next(x for x in listed if x.ip == host)
-        return a2s.ServerInfo(ls.name, ls.map, "SCUM", "SCUM", 0, ls.players, ls.max_players, 0, "d", "w",
-                              False, True, "1.1", game_port=ls.game_port, rtt_ms=30)
+    async def no_a2s(*a, **k):
+        raise AssertionError("SCUM must not be queried with A2S")
 
-    async def fake_rules(host, port, timeout=2.5):
-        return rules[host]
+    async def no_steam_total(client):
+        return None
 
-    async def no_players(host, port, timeout=2.5):
-        raise a2s.A2SError("none")
-
-    monkeypatch.setattr(steam, "get_server_list", fake_list)
-    monkeypatch.setattr(a2s, "query_info", fake_info)
-    monkeypatch.setattr(a2s, "query_rules", fake_rules)
-    monkeypatch.setattr(a2s, "query_players", no_players)
+    monkeypatch.setattr(scum_master, "_ask", ask)
+    monkeypatch.setattr(a2s, "query_info", no_a2s)
+    monkeypatch.setattr(a2s, "query_rules", no_a2s)
+    monkeypatch.setattr(a2s, "query_players", no_a2s)
+    monkeypatch.setattr(scan.steam, "get_current_players", no_steam_total)
     await scan.full_scan()
     with sc.cursor() as cur:
-        cur.execute("SELECT game, is_official, tags, discord, settings->>'ServerDescription' FROM servers ORDER BY ip")
+        cur.execute("SELECT game, is_official, tags, discord, settings->>'server_class', version FROM servers ORDER BY ip")
         rows = cur.fetchall()
-        assert rows[0] == ("scum", True, ["beginner"], None, None)
-        assert rows[1] == ("scum", False, ["pve", "loot:x3"], "discord.gg/wl", "Friendly PvE")
+        assert rows[0] == ("scum", True, ["beginner", "playstyle:2"], None, "0", "1.3.4.0.160241")
+        assert rows[1] == ("scum", False, ["pve", "loot:x3", "playstyle:2"], "discord.gg/wl", "1", "1.3.4.0.160241")
         cur.execute("SELECT count(*), sum(players) FROM server_current")
         assert cur.fetchone() == (2, 95)
-        cur.execute("SELECT count(*) FROM mods")
-        assert cur.fetchone()[0] == 0                           # no Workshop for SCUM
+        cur.execute("SELECT servers_listed, servers_answered FROM scan_runs WHERE kind = 'full'")
+        assert cur.fetchone() == (2, 2)
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM public.servers")
         assert cur.fetchone()[0] == 0

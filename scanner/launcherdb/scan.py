@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, names, networks,
-               playerlist, rdap, restarts, rust_tags, scum, sdtd, steam, totals, current)
+               playerlist, rdap, restarts, rust_tags, scum, scum_master, sdtd, steam, totals, current)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -106,6 +106,11 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
     check); None never."""
     want_rules = want_rules and not res.farm and (config.IS_DAYZ or config.WANTS_SETTINGS)   # DayZ mods, settings
     s = res.listed
+    if config.IS_SCUM:   # no A2S: everything comes with the master list
+        res.info = scum_master.info_for(s)
+        rec = scum_master.record_for(s)
+        res.settings = rec.settings() if rec else None
+        return
     t = config.QUERY_TIMEOUT
     try:
         res.info = await _retry(lambda: a2s.query_info(s.ip, s.query_port, t), config.QUERY_RETRIES)
@@ -289,16 +294,12 @@ async def full_scan() -> None:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
             listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
             await _paced(results + samples, lambda r: _query_server(r, want_rules=True, players="all"),
-                         config.QUERY_RATE, config.QUERY_CONCURRENCY)
+                         0 if config.IS_SCUM else config.QUERY_RATE, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             decoded = sum(1 for r in results if r.mods_source == "a2s")
             log.info("%d answered, %d mod lists decoded from A2S", answered, decoded)
-            if config.IS_SCUM:   # SCUM's keywords and rules aren't documented: show a few real ones
-                busiest = sorted((r for r in results if r.info), key=lambda r: -r.info.players)
-                for r in busiest[:4] + busiest[len(busiest) // 2:len(busiest) // 2 + 2]:
-                    log.info("SCUM sample: %s", scum.sample(r.info.name, r.info.keywords, r.settings))
-                log.info("SCUM rules: %d of %d answering servers sent settings",
-                         sum(1 for r in results if r.settings), answered)
+            if config.IS_SCUM:   # what the master record's undocumented fields look like
+                scum.log_fields(results)
 
             dzsa_used = await _dzsa_pass(client, results)
             _write_results(conn, results, now, with_mods=config.IS_DAYZ)
@@ -359,7 +360,7 @@ async def light_check() -> None:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
             listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
             await _paced(results + samples, lambda r: _query_server(r, want_rules=False, players="occupied"),
-                         config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
+                         0 if config.IS_SCUM else config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             _write_results(conn, results, now, with_mods=False)
             _save_farms(conn, farm_map, samples, now)

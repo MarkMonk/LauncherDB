@@ -53,17 +53,22 @@ What differs for Rust:
   connected; legitimate Rust servers (Rustoria, Rusticated) tripped it, so
   `LIST_TIMING_CHECKS` is off for Rust.
 
-What differs for SCUM (`scum.py`):
-- **Listed on Steam by its query port** (game port + 2), so listing, A2S checks, restarts,
-  trust scores and BattleMetrics history work as for the other games.
+What differs for SCUM (`scum.py`, `scum_master.py`):
+- **Not on Steam's list, no A2S.** SCUM servers come from Gamepires' own master list, the
+  one the in-game browser reads: proxies `proxy-1/2/3.scum.masterserver.info` port 405
+  (`SCUM_MASTER_SERVERS`), one TCP request (`LST\0\0`) returns every server with name,
+  players, slots, version, in-game time, ticks per second, server class, flags and play style
+  (record layout in `scum_master.py`, following GameQ). A check is that one request, so the
+  list's count is stored as both the listed and the server's own count, and there are no
+  player lists (no fake-list check, no restart detection).
 - **Official servers by name.** Gamepires' own servers are called "SCUM Server Official ..."
   (Beginner, Hardcore, ...); `is_official` is set from that, everything else is community.
 - **Tags from the name**, where SCUM admins advertise their rules: `pvp`, `pve`, `pvp-pve`,
   `vanilla`, `hardcore`, `roleplay`, `beginner`, `modded`, `loot:x<n>` (multipliers 1-50 such
-  as "x3" or "5x"), plus any `name:value` keywords.
-- **A2S_RULES kept as sent** in `servers.settings` (SCUM's keys aren't documented). The full
-  scan logs `SCUM sample:` lines for a few busy and middling servers so useful keys can become
-  tags later.
+  as "x3" or "5x"), plus `playstyle:<n>` from the record.
+- **Record fields kept** in `servers.settings` (`server_class`, `playstyle`, `flags`, `tps`,
+  `time`, `record`). Their meanings aren't documented: the full scan logs how they're spread
+  for official and community servers, and `SCUM sample:` lines, to work them out.
 - **No Workshop**: mods are copied onto servers by hand, so mod lists, DZSA and change notes
   are off.
 

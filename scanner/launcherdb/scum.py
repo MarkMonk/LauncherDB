@@ -1,24 +1,28 @@
-"""SCUM servers: official detection, tags from the name, settings from A2S_RULES.
+"""SCUM servers: official detection and tags from the name and the master record.
 
-SCUM servers are on Steam's server list through their query port (game port + 2), so the
-scanner works as for the other games. What's different:
+SCUM servers aren't on Steam's server list and answer no A2S queries; the scanner reads
+SCUM's own master list instead (scum_master.py), which gives name, players, slots, version,
+in-game time, ticks per second, a server class, flags and a play style for every server.
+What's different from the other games:
 
 - No Steam Workshop (mods are copied onto servers by hand), so there are no mod lists.
+- No player lists, so no fake-list check and no restart detection.
 - Gamepires' own servers are named "SCUM Server Official ..." (Beginner, Hardcore, ...);
   everything else is community-run (mostly G-Portal, the official host, and Nitrado etc.).
-- Whatever a server sends in A2S_RULES is kept as sent in servers.settings (SCUM's keys
-  aren't documented; the first full scan logs a few examples so the useful ones can be
-  turned into tags later).
-- Tags come from the server name, where SCUM admins advertise their rules: pvp, pve,
-  pvp-pve, vanilla, hardcore, roleplay, beginner, loot:x<n>, plus anything found in the
-  keywords that looks like name:value.
+- The master record's extra fields are kept in servers.settings (server_class, playstyle,
+  flags, tps, time); their meanings aren't documented, so the full scan logs how they're
+  spread (and against official names) to work them out.
+- Tags come from the name, where SCUM admins advertise their rules: pvp, pve, pvp-pve,
+  vanilla, hardcore, roleplay, beginner, modded, loot:x<n>, plus playstyle:<n>.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
 
-from . import names, sdtd
+from collections import Counter
+
+from . import names
 
 _OFFICIAL = re.compile(r"^\W*SCUM\s+(?:Server\s+)?Official\b", re.I)
 _WORDS = {
@@ -33,8 +37,6 @@ _WORDS = {
 }
 _LOOT = re.compile(r"(?<![\w.])(?:x\s?(\d{1,2}(?:\.\d)?)|(\d{1,2}(?:\.\d)?)\s?x)(?![\w.])", re.I)
 _KV = re.compile(r"^([a-z][a-z0-9_]{0,24}):([\w.\-]{1,32})$", re.I)
-
-decode = sdtd.decode   # A2S_RULES as plain key/value text, same as 7 Days to Die
 
 
 @dataclass
@@ -90,7 +92,18 @@ def parse(settings: dict[str, str] | None, keywords: str | None, name: str | Non
     return t
 
 
-def sample(name: str, keywords: str, settings: dict[str, str] | None, width: int = 60) -> str:
-    """One log line showing what a server sends, to learn SCUM's keys from real servers."""
-    rules = ", ".join(f"{k}={v[:width]!r}" for k, v in list((settings or {}).items())[:25])
-    return f"{name[:60]!r} keywords={keywords[:200]!r} rules=[{rules}]"
+def log_fields(results, log=None) -> None:
+    """Log how the master record's undocumented fields are spread, split by official name,
+    plus a few example servers, so their meanings can be worked out from real data."""
+    import logging
+    log = log or logging.getLogger(__name__)
+    rows = [(r.info.name, r.info.players, r.info.max_players, r.settings or {}) for r in results if r.info]
+    for field in ("server_class", "playstyle", "flags", "record"):
+        for official in (True, False):
+            c = Counter(st.get(field) for n, p, m, st in rows if is_official(n) == official)
+            if c:
+                log.info("SCUM %s (%s): %s", field, "official" if official else "community",
+                         dict(c.most_common(8)))
+    busiest = sorted(rows, key=lambda x: -x[1])
+    for n, p, m, st in busiest[:5] + busiest[len(busiest) // 2:len(busiest) // 2 + 3]:
+        log.info("SCUM sample: %r %d/%d %s", n[:70], p, m, st)
