@@ -15,7 +15,7 @@ Phase 3 has started: the API is live (below); the public stats website comes nex
 | `scanner-rust` | Rust: the same scanner with `GAME=rust`. Full scan 05:47 UTC, light checks at :07 on odd hours, so it never overlaps DayZ. |
 | `scanner-7dtd` | 7 Days to Die: `GAME=7dtd`, schema `sdtd`. Full scan 07:17 UTC, light checks at :37 on odd hours. |
 | `scanner-scum` | SCUM: `GAME=scum`, schema `scum`. Full scan 08:52 UTC, light checks at :22 on odd hours. |
-| `api` | The API (below), every game, port 80 until the domain is set up. |
+| `api` | The API (below), every game. No public port: it is reached only through `cloudflared` at `https://api.gamehubdb.io`. |
 | `cloudflared` | Cloudflare Tunnel: `https://api.gamehubdb.io` reaches the `api` service through an outgoing connection to Cloudflare (public hostname `api.gamehubdb.io` → `http://api:8080`, set in Cloudflare Zero Trust). Needs `CLOUDFLARE_TUNNEL_TOKEN`. |
 | `backup` | Compressed `pg_dump` (`launcherdb-YYYY-MM-DD-HHMM.sql.gz`) every day at 03:30 UTC (and at start-up if none is under a day old) into `/var/backups/dayz` on the host, checked with `gzip -t`, kept 14 days. With `OFFSITE_*` set, each dump is also copied to an S3-compatible bucket (Cloudflare R2 by default) and kept there 30 days. Results go to `last-backup.txt` / `offsite-last.txt`, which the status report shows. |
 
@@ -303,8 +303,9 @@ the last day:
 ## API (`launcherdb/api.py`, service `api`)
 
 Read-only JSON for websites and launchers, every game in one service. Interactive docs at
-`/docs` (OpenAPI at `/openapi.json`). Until the domain and HTTPS are set up it answers on the
-VPS's port 80 over plain HTTP, so treat keys sent there as test keys.
+`/docs` (OpenAPI at `/openapi.json`). Public address: `https://api.gamehubdb.io` (Cloudflare
+Tunnel; Always Use HTTPS, TLS 1.2+). The container publishes no port, so the VPS's IP doesn't
+answer web requests.
 
 - **Keys.** Every endpoint except `/v1/health` needs a key in the `X-API-Key` header (or
   `?key=`). Only a SHA-256 of each key is stored (`api_keys`). `free` keys see visible servers,
