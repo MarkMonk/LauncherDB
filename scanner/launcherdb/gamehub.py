@@ -16,7 +16,8 @@ Workshop are servers' own local mods, which a launcher can't download).
 
 Compared with GameHub's old backend: farm listings, fake-count networks, duplicates and
 excluded names are already left out (server_current), players are the honest count, and
-servers below FEED_MIN_TRUST are left out instead of flagged.
+servers below FEED_MIN_TRUST are left out instead of flagged. `dlcs` follows GameHub: Sakhal
+servers need frostline and Nasdara servers badlands (MAP_DLC), plus any DLC the mod list marks.
 
 Regions use GameHub's eight codes. IPinfo Lite gives the country only, so the United
 States, Canada and Mexico are split into us-east / us-west by the scanner's round-trip time
@@ -39,6 +40,19 @@ _NA = set("US CA MX".split())
 _AF = set("ZA EG MA DZ TN LY NG KE GH ET TZ UG SN CI CM AO MZ ZW ZM NA BW MU RE SD RW MG".split())
 _ASIA = set("JP KR KP CN HK MO TW SG MY TH VN PH ID IN PK BD LK NP KH LA MM BN "
             "AE SA QA KW BH OM IL JO LB IQ IR SY YE AF".split())
+
+
+# DLC a map needs, as GameHub's launcher names it (Livonia/enoch is not flagged there either).
+MAP_DLC = {"sakhal": "frostline", "nasdara": "badlands"}
+
+
+def dlcs_for(map_raw: str | None, flagged: list[str] | None) -> list[str]:
+    """DLC from the map, plus any the server's mod list marks as DLC."""
+    out = set(flagged or [])
+    dlc = MAP_DLC.get((map_raw or "").lower())
+    if dlc:
+        out.add(dlc)
+    return sorted(out)
 
 
 def region(country: str | None, rtt_ms: int | None) -> str:
@@ -110,8 +124,9 @@ def server_out(r: dict) -> dict:
         "restartEveryMin": r["restart_every_min"],
         "wipeDate": r["wipe_date"].isoformat() if r["wipe_date"] else None,
     }
-    if r["dlcs"]:
-        out["dlcs"] = list(r["dlcs"])
+    dlcs = dlcs_for(out["map"], r["dlcs"])
+    if dlcs:
+        out["dlcs"] = dlcs
     return out
 
 

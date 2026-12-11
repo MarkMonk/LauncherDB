@@ -340,7 +340,7 @@ answer web requests.
 | Endpoint | What it returns |
 | --- | --- |
 | `GET /v1/health` | No key. Up, and the last check per game. |
-| `GET /v1/servers` | No key. Launcher feed: every visible DayZ server (trust ≥ `FEED_MIN_TRUST`, 50) in the GameHub launcher's format, with `modNames`, `modSizes`, `modUpdated` and `modStatus` for the mods they use. Built once a minute; `Cache-Control: public` so Cloudflare serves it. Fields: `launcherdb/gamehub.py`. |
+| `GET /v1/servers` | No key. Launcher feed: every visible DayZ server (trust ≥ `FEED_MIN_TRUST`, 50) in the GameHub launcher's format, with `modNames`, `modSizes`, `modUpdated` and `modStatus` for the mods they use. `dlcs` as GameHub sets it: Sakhal → frostline, Nasdara → badlands. Built once a minute; `Cache-Control: public` so Cloudflare serves it. Fields: `launcherdb/gamehub.py`. |
 | `POST /v1/servers/mods` | No key. Mod lists reported by the launcher, kept as sent (≤ 256 KB, 20 a minute per sender, no IP stored, deleted after 30 days) until the format is settled; not used yet. Answers 202. |
 | `GET /v1/games` | Games with servers and players now. |
 | `GET /v1/{game}/servers` | Servers. Filters: `search`, `map`, `country`, `official`, `modded`, `perspective`, `tag`, `online`, `min_players`, `min_trust`; `sort` = players / name / trust / wipe / new / queue; `limit` (≤ 1000), `offset`. |

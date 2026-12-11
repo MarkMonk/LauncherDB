@@ -217,6 +217,13 @@ def test_gamehub_feed_shape_and_reports(client):
     c.close()
 
 
+def test_dlcs_from_map():
+    from launcherdb import gamehub
+    assert gamehub.dlcs_for("Sakhal", None) == ["frostline"]
+    assert gamehub.dlcs_for("nasdara", ["livonia"]) == ["badlands", "livonia"]
+    assert gamehub.dlcs_for("chernarusplus", []) == [] and gamehub.dlcs_for("enoch", None) == []
+
+
 def test_regions():
     from launcherdb import gamehub
     assert gamehub.region("DE", 30) == "eu" and gamehub.region(None, None) == "eu"
