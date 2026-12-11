@@ -16,7 +16,8 @@ Phase 3 has started: the API is live (below); the public stats website comes nex
 | `scanner-7dtd` | 7 Days to Die: `GAME=7dtd`, schema `sdtd`. Full scan 07:17 UTC, light checks at :37 on odd hours. |
 | `scanner-scum` | SCUM: `GAME=scum`, schema `scum`. Full scan 08:52 UTC, light checks at :22 on odd hours. |
 | `api` | The API (below), every game, port 80 until the domain is set up. |
-| `backup` | Compressed `pg_dump` every day at 03:30 UTC (and at start-up if none is under a day old) into `/var/backups/dayz` on the host, checked with `gzip -t`, kept 14 days. With `OFFSITE_*` set, each dump is also copied to an S3-compatible bucket (Cloudflare R2 by default) and kept there 30 days. Results go to `last-backup.txt` / `offsite-last.txt`, which the status report shows. |
+| `cloudflared` | Cloudflare Tunnel: `https://api.gamehubdb.io` reaches the `api` service through an outgoing connection to Cloudflare (public hostname `api.gamehubdb.io` → `http://api:8080`, set in Cloudflare Zero Trust). Needs `CLOUDFLARE_TUNNEL_TOKEN`. |
+| `backup` | Compressed `pg_dump` (`launcherdb-YYYY-MM-DD-HHMM.sql.gz`) every day at 03:30 UTC (and at start-up if none is under a day old) into `/var/backups/dayz` on the host, checked with `gzip -t`, kept 14 days. With `OFFSITE_*` set, each dump is also copied to an S3-compatible bucket (Cloudflare R2 by default) and kept there 30 days. Results go to `last-backup.txt` / `offsite-last.txt`, which the status report shows. |
 
 ### Games
 

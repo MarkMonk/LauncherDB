@@ -132,6 +132,21 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
 
+  # Cloudflare Tunnel: https://api.gamehubdb.io (and later the website) reach the api service
+  # through an outgoing connection to Cloudflare, so the VPS needs no open web ports.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    pull_policy: always
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    depends_on:
+      - api
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
   backup:
     image: postgres:17-alpine
     restart: unless-stopped
@@ -173,7 +188,7 @@ services:
           echo "off-site: $$m"; echo "$$m" > /backups/offsite-last.txt
         }
         dump() {
-          f=/backups/launcherdb-$$(date -u +%Y-%m-%d).sql.gz
+          f=/backups/launcherdb-$$(date -u +%Y-%m-%d-%H%M).sql.gz
           if pg_dump -h postgres -U launcherdb launcherdb | gzip > "$$f.tmp" && gzip -t "$$f.tmp"; then
             mv "$$f.tmp" "$$f"; m="$$(date -u +%FT%RZ) ok $$(basename $$f) $$(du -m $$f | cut -f1) MB"
             echo "backup $$m"; echo "$$m" > /backups/last-backup.txt; offsite "$$f"
