@@ -206,6 +206,7 @@ def test_gamehub_feed_shape_and_reports(client):
     assert not any(s["name"].startswith("Quiet") for s in doc["servers"])     # trust 40 < 50: left out
     etag = r.headers["etag"]
     assert client.get("/v1/servers", headers={"If-None-Match": etag}).status_code == 304
+    assert client.get("/v1/servers", headers={"If-None-Match": "W/" + etag}).status_code == 304
 
     assert client.post("/v1/servers/mods", json={"address": "1.2.3.4:2302", "modIds": ["1"]}).status_code == 202
     assert client.post("/v1/servers/mods", content=b"not json").status_code == 400

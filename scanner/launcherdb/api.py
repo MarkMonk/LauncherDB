@@ -240,6 +240,12 @@ def _json_default(v: Any):
     return str(v)
 
 
+def _etag_matches(request: Request, etag: str) -> bool:
+    """If-None-Match matches, also as a weak ETag (Cloudflare marks ETags weak when it compresses)."""
+    sent = request.headers.get("if-none-match") or ""
+    return any(t.strip().removeprefix("W/") == etag for t in sent.split(","))
+
+
 def answer(request: Request, build, *, cache: bool = True) -> Response:
     """JSON answer with an ETag; 304 when the client already has it. Cached CACHE_SECONDS."""
     key: Key = request.state.key
@@ -259,7 +265,7 @@ def answer(request: Request, build, *, cache: bool = True) -> Response:
                 _cache[ck] = (time.monotonic(), body)
     etag = '"' + hashlib.sha1(body).hexdigest()[:20] + '"'
     headers = {"ETag": etag, "Cache-Control": f"private, max-age={CACHE_SECONDS}"}
-    if request.headers.get("if-none-match") == etag:
+    if _etag_matches(request, etag):
         return Response(status_code=304, headers=headers)
     return Response(body, media_type="application/json", headers=headers)
 
@@ -429,7 +435,7 @@ def launcher_servers(request: Request):
     No key needed; built once a minute and cached by Cloudflare. Fields: see launcherdb/gamehub.py."""
     body, etag = _feed_body()
     headers = {"ETag": etag, "Cache-Control": f"public, max-age={FEED_SECONDS}, s-maxage={FEED_SECONDS}"}
-    if request.headers.get("if-none-match") == etag:
+    if _etag_matches(request, etag):
         return Response(status_code=304, headers=headers)
     return Response(body, media_type="application/json", headers=headers)
 
