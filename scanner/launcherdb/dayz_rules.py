@@ -16,6 +16,7 @@ parsed:
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 
@@ -132,14 +133,22 @@ def decode(raw_rules: list[tuple[bytes, bytes]]) -> DayZRules:
     return DayZRules(version, mods, signatures, description, plain)
 
 
-def encode_for_tests(version: int, mods: list[tuple[int, str]], chunk_size: int = 124) -> list[tuple[bytes, bytes]]:
-    """Build a rules list in the server's format. Used by the tests only."""
+def dlc_slug(name: str) -> str:
+    """'DayZ Frostline' / 'Livonia DLC' -> 'frostline' / 'livonia' (what launchers use)."""
+    words = [w for w in re.split(r"[^a-z0-9]+", name.lower()) if w and w not in ("dayz", "dlc")]
+    return "-".join(words) or "dlc"
+
+
+def encode_for_tests(version: int, mods: list[tuple], chunk_size: int = 124) -> list[tuple[bytes, bytes]]:
+    """Build a rules list in the server's format. Used by the tests only. Each mod is
+    (workshop_id, name) or (workshop_id, name, hash, is_dlc)."""
     body = bytearray(version.to_bytes(4, "little"))
     body.append(len(mods))
-    for wid, name in mods:
-        body += (0x12345678).to_bytes(4, "little")
+    for m in mods:
+        wid, name = m[0], m[1]
+        body += (m[2] if len(m) > 2 else 0x12345678).to_bytes(4, "little")
         id_bytes = wid.to_bytes(8, "little").rstrip(b"\x00") or b"\x00"
-        body.append(len(id_bytes))
+        body.append(len(id_bytes) | (0x10 if len(m) > 3 and m[3] else 0))
         body += id_bytes
         name_b = name.encode()
         body.append(len(name_b))

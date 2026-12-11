@@ -72,6 +72,9 @@ DZSA_RATE = _float("DZSA_RATE", 5)  # requests per second
 
 # Re-fetch Workshop details for a mod at most this often.
 WORKSHOP_REFRESH_HOURS = _int("WORKSHOP_REFRESH_HOURS", 20)
+# Mods on servers with players: Workshop details at most this old (refreshed at light checks).
+LIGHT_MOD_LISTS = os.environ.get("LIGHT_MOD_LISTS", "1") == "1"   # DayZ: mod lists at every light check
+WORKSHOP_BUSY_REFRESH_HOURS = _float("WORKSHOP_BUSY_REFRESH_HOURS", 1.75)
 
 # Schedules (cron syntax, UTC).
 FULL_SCAN_CRON = os.environ.get("FULL_SCAN_CRON", "7 4 * * *")

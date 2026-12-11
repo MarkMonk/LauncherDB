@@ -968,3 +968,63 @@ def test_names_reparsed_once_per_parser_version_and_7dtd_labels(conn, monkeypatc
                        VALUES ('7dtd', '9.9.9.9', 26900, now(), now())""")
     conn.commit()
     assert db.label_unknown_community(conn) == 1 and db.label_unknown_community(conn) == 0
+
+
+
+@pytest.mark.asyncio
+async def test_light_checks_keep_mod_lists_dlc_and_hashes_fresh(conn, monkeypatch):
+    from launcherdb import a2s, config, current, dayz_rules, scan, steam
+    monkeypatch.setattr(config, "QUERY_RATE", 0)
+    listed = [steam.ListedServer("1.1.1.1", 27016, 2302, "1", "Busy", "enoch", "1.30.1", 8, 60, "battleye,mod"),
+              steam.ListedServer("2.2.2.2", 27016, 2302, "2", "Empty", "enoch", "1.30.1", 0, 60, "mod")]
+    lists = {"1.1.1.1": [(1559212036, "CF", 111), (1564026768, "COT", 222), (1151700, "Livonia DLC", 0, True)]}
+    asked = []
+
+    async def fake_list(client):
+        return listed
+
+    async def fake_info(host, port, timeout=2.5):
+        ls = next(x for x in listed if x.ip == host)
+        return a2s.ServerInfo(ls.name, "enoch", "dayz", "DayZ", 0, ls.players, 60, 0, "d", "l", False, True,
+                              "1.30.1", keywords=ls.gametype + ",12:30")
+
+    async def fake_rules(host, port, timeout=2.5):
+        asked.append(host)
+        return dayz_rules.encode_for_tests(3, lists[host])
+
+    fetched = []
+
+    async def fake_details(client, ids):
+        fetched.extend(ids)
+        return [steam.WorkshopItem(i, "public", title=f"Mod {i}", file_size=1000 + i, updated_at=1700000000,
+                                   preview_url=f"https://img/{i}.jpg") for i in ids]
+
+    monkeypatch.setattr(steam, "get_server_list", fake_list)
+    monkeypatch.setattr(a2s, "query_info", fake_info)
+    monkeypatch.setattr(a2s, "query_rules", fake_rules)
+    monkeypatch.setattr(steam, "get_workshop_details", fake_details)
+    await scan.light_check()
+    assert asked == ["1.1.1.1"]                       # only the server with players
+    with conn.cursor() as cur:
+        cur.execute("""SELECT mod_ids, mod_hashes, dlcs, mods_source, mods_changed_at = mods_checked_at,
+                              last_populated IS NOT NULL FROM servers WHERE ip = '1.1.1.1'""")
+        assert cur.fetchone() == ([1559212036, 1564026768], [111, 222], ["livonia"], "a2s", True, True)
+        cur.execute("SELECT count(*) FROM mods WHERE workshop_id = 1151700")
+        assert cur.fetchone()[0] == 0                 # DLC isn't a mod
+        cur.execute("SELECT mod_ids, dlcs, game_time, battleye, map_raw FROM server_current WHERE name = 'Busy'")
+        assert cur.fetchone() == ([1559212036, 1564026768], ["livonia"], "12:30", True, "enoch")
+        cur.execute("SELECT preview_url FROM mods WHERE workshop_id = 1559212036")
+        assert cur.fetchone()[0] == "https://img/1559212036.jpg"
+    assert sorted(fetched) == [1559212036, 1564026768]
+
+    # the admin swaps a mod: today's rows are replaced, the change time moves, details are fresh
+    lists["1.1.1.1"] = [(1559212036, "CF", 111), (2545327648, "Dabs", 333)]
+    fetched.clear()
+    await scan.light_check()
+    with conn.cursor() as cur:
+        cur.execute("SELECT mod_id FROM server_mods sm JOIN servers s ON s.id = sm.server_id "
+                    "WHERE s.ip = '1.1.1.1' ORDER BY load_order")
+        assert [r[0] for r in cur.fetchall()] == [1559212036, 2545327648]
+        cur.execute("SELECT mods_changed_at > (SELECT min(started_at) FROM scan_runs) FROM servers WHERE ip = '1.1.1.1'")
+        assert cur.fetchone()[0]
+    assert fetched == [2545327648]                    # only the new mod needed details

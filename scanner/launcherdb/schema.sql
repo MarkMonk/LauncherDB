@@ -422,3 +422,34 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- DayZ mods in more depth (for launchers): each server's current list (with the hash the
+-- server reports per mod and the DLC it needs), when it was read and when it last changed;
+-- Workshop preview image and short description; when a server last had players.
+ALTER TABLE server_mods ADD COLUMN IF NOT EXISTS hash BIGINT;               -- per-mod hash the server reports
+ALTER TABLE servers     ADD COLUMN IF NOT EXISTS mod_ids        BIGINT[];   -- current list, load order
+ALTER TABLE servers     ADD COLUMN IF NOT EXISTS mod_hashes     BIGINT[];
+ALTER TABLE servers     ADD COLUMN IF NOT EXISTS dlcs           TEXT[];     -- livonia, frostline, badlands, ...
+ALTER TABLE servers     ADD COLUMN IF NOT EXISTS mods_checked_at TIMESTAMPTZ;
+ALTER TABLE servers     ADD COLUMN IF NOT EXISTS mods_changed_at TIMESTAMPTZ;
+ALTER TABLE servers     ADD COLUMN IF NOT EXISTS mods_source    TEXT;       -- a2s / dzsa
+ALTER TABLE servers     ADD COLUMN IF NOT EXISTS last_populated TIMESTAMPTZ;
+ALTER TABLE mods        ADD COLUMN IF NOT EXISTS preview_url    TEXT;
+ALTER TABLE mods        ADD COLUMN IF NOT EXISTS short_description TEXT;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS map_raw         TEXT;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS game_time       TEXT;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS battleye        BOOLEAN;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS mod_ids         BIGINT[];
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS dlcs            TEXT[];
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS mods_checked_at TIMESTAMPTZ;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS mods_changed_at TIMESTAMPTZ;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS last_populated  TIMESTAMPTZ;
+
+-- Mod lists the GameHub launcher posts to /v1/servers/mods, kept as sent for review (no
+-- client IP or other details). Old rows are deleted by roll-ups after 30 days.
+CREATE TABLE IF NOT EXISTS launcher_reports (
+    id          BIGSERIAL   PRIMARY KEY,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    bytes       INTEGER     NOT NULL,
+    body        JSONB
+);

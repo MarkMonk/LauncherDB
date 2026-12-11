@@ -126,6 +126,14 @@ Every 2 hours: the Steam server list plus one `A2S_INFO` per server, and the pla
 (`A2S_PLAYER`) from every server with players. Records Steam's and the server's own player
 counts side by side, which phase 2 uses to spot fake servers.
 
+DayZ light checks also read the mod list (`A2S_RULES`, DZSA as fallback) of every server with
+players (`LIGHT_MOD_LISTS=1`), so busy servers' lists are at most 2 hours old. Each server keeps
+its current list in load order (`servers.mod_ids`, with each mod's hash in `mod_hashes`), the
+DLC it needs (`dlcs`, e.g. `livonia`, `frostline`; never stored as mods), when it was read
+(`mods_checked_at`) and when it last changed (`mods_changed_at`). Mods on busy servers get
+fresh Workshop details (title, size, update date, preview image, short description) every
+`WORKSHOP_BUSY_REFRESH_HOURS` (1.75), so a launcher sees an update within about 2 hours.
+
 ### Hosting providers
 
 With `IPINFO_TOKEN` set (a free IPinfo Lite token), each new server or farm IP is looked up
@@ -314,7 +322,7 @@ answer web requests.
   that data under the same licence. Nothing implies endorsement by Valve, Steam or game
   developers (Steam Web API terms). BattleMetrics history stays owner-only: its terms allow
   no public or commercial use without written permission.
-- **Keys.** Every endpoint except `/v1/health` needs a key in the `X-API-Key` header (or
+- **Keys.** Every endpoint except `/v1/health` and the launcher feed needs a key in the `X-API-Key` header (or
   `?key=`). Only a SHA-256 of each key is stored (`api_keys`). `free` keys see visible servers,
   stats, mods and history; the `owner` key (from `API_OWNER_KEY`) also sees trust reasons,
   hosting, duplicates, recent checks and restarts, BattleMetrics figures and hidden servers,
@@ -332,6 +340,8 @@ answer web requests.
 | Endpoint | What it returns |
 | --- | --- |
 | `GET /v1/health` | No key. Up, and the last check per game. |
+| `GET /v1/servers` | No key. Launcher feed: every visible DayZ server (trust ≥ `FEED_MIN_TRUST`, 50) in the GameHub launcher's format, with `modNames`, `modSizes`, `modUpdated` and `modStatus` for the mods they use. Built once a minute; `Cache-Control: public` so Cloudflare serves it. Fields: `launcherdb/gamehub.py`. |
+| `POST /v1/servers/mods` | No key. Mod lists reported by the launcher, kept as sent (≤ 256 KB, 20 a minute per sender, no IP stored, deleted after 30 days) until the format is settled; not used yet. Answers 202. |
 | `GET /v1/games` | Games with servers and players now. |
 | `GET /v1/{game}/servers` | Servers. Filters: `search`, `map`, `country`, `official`, `modded`, `perspective`, `tag`, `online`, `min_players`, `min_trust`; `sort` = players / name / trust / wipe / new / queue; `limit` (≤ 1000), `offset`. |
 | `GET /v1/{game}/servers/{id}` | One server: address, players, queue, tags, wipe, restart schedule and next restart, names it has used; DayZ mod list in load order. Owner: trust reasons, hosting, duplicates, recent checks. |
@@ -342,7 +352,7 @@ answer web requests.
 | `GET/POST/DELETE /v1/admin/keys`, `GET /v1/admin/usage` | Owner: keys and usage. |
 | `GET /v1/{game}/admin/networks`, `/providers` | Owner: flagged fake networks, hosting providers. |
 
-`{game}` is `dayz` or `rust`.
+`{game}` is `dayz`, `rust`, `7dtd` or `scum`.
 
 ## Deploy
 

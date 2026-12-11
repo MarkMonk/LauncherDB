@@ -171,3 +171,53 @@ def test_ipinfo_credit_in_docs_and_answers(client):
         assert body["attribution"]["ip_data"].startswith("IP address data powered by IPinfo"), path
     sid = client.get("/v1/dayz/servers", headers=h).json()["servers"][0]["id"]
     assert "attribution" in client.get(f"/v1/dayz/servers/{sid}", headers=h).json()
+
+
+def test_gamehub_feed_shape_and_reports(client):
+    import psycopg
+    from launcherdb import config
+    c = psycopg.connect(URL)
+    with c.cursor() as cur:   # give the busy server a current mod list, DLC and Discord
+        cur.execute("""UPDATE servers SET mod_ids = '{1559212036,1564026768}', dlcs = '{livonia}',
+                              mods_checked_at = now(), last_populated = now(), discord = 'discord.gg/busy'
+                       WHERE current_name LIKE 'Busy%%'""")
+        cur.execute("UPDATE mods SET title = 'CF', file_size = 538560, updated_at = now(), status = 'public' "
+                    "WHERE workshop_id = 1559212036")
+        cur.execute("UPDATE mods SET status = 'removed' WHERE workshop_id = 1564026768")
+    c.commit()
+    from launcherdb import current
+    current.refresh(c)
+    c.close()
+    from launcherdb import api
+    api._feed["at"] = 0
+    r = client.get("/v1/servers")                      # no key needed
+    assert r.status_code == 200 and "public" in r.headers["cache-control"]
+    doc = r.json()
+    assert set(doc) >= {"generatedAt", "servers", "modNames", "modSizes", "modUpdated", "modStatus"}
+    busy = next(s for s in doc["servers"] if s["name"].startswith("Busy"))
+    assert busy["address"] == "10.0.0.1:2302" and busy["queryPort"] == 27016
+    assert busy["map"] == "chernarusplus" and busy["perspective"] == "3PP" and busy["battlEye"] is True
+    assert busy["modIds"] == ["1559212036", "1564026768"] and busy["modsIncomplete"] is False
+    assert busy["dlcs"] == ["livonia"] and busy["discord"] == {"code": "busy", "name": None}
+    assert busy["region"] in ("eu", "us-east", "us-west", "ru", "asia", "oce", "sa", "af")
+    assert isinstance(busy["modsCheckedAt"], int) and isinstance(busy["lastPopulated"], int)
+    assert doc["modNames"]["1559212036"] == "CF" and doc["modSizes"]["1559212036"] == 538560
+    assert doc["modStatus"] == {"1564026768": "removed"}
+    assert not any(s["name"].startswith("Quiet") for s in doc["servers"])     # trust 40 < 50: left out
+    etag = r.headers["etag"]
+    assert client.get("/v1/servers", headers={"If-None-Match": etag}).status_code == 304
+
+    assert client.post("/v1/servers/mods", json={"address": "1.2.3.4:2302", "modIds": ["1"]}).status_code == 202
+    assert client.post("/v1/servers/mods", content=b"not json").status_code == 400
+    c = psycopg.connect(URL)
+    with c.cursor() as cur:
+        cur.execute("SELECT body FROM public.launcher_reports")
+        assert cur.fetchall() == [({"address": "1.2.3.4:2302", "modIds": ["1"]},)]
+    c.close()
+
+
+def test_regions():
+    from launcherdb import gamehub
+    assert gamehub.region("DE", 30) == "eu" and gamehub.region(None, None) == "eu"
+    assert gamehub.region("US", 90) == "us-east" and gamehub.region("US", 160) == "us-west"
+    assert [gamehub.region(c, 50) for c in ("RU", "AU", "BR", "ZA", "JP")] == ["ru", "oce", "sa", "af", "asia"]

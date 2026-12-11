@@ -126,6 +126,9 @@ def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_playe
     playerlist.ListSummary when the player list was asked for."""
     from . import playerlist
     t = tags
+    counts = [x for x in (a2s_players, steam_players) if x is not None]
+    if counts and min(counts) > 0:
+        cur.execute("UPDATE servers SET last_populated = %s WHERE id = %s", (now, server_id))
     cur.execute(
         """
         INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players, online,
@@ -186,8 +189,17 @@ def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_playe
     )
 
 
-def record_mods(cur, server_id: int, date: dt.date, mods: list[tuple[int, str]], source: str) -> None:
-    for order, (wid, name) in enumerate(mods):
+def record_mods(cur, server_id: int, now: dt.datetime | dt.date, mods: list[tuple[int, str]], source: str,
+                hashes: list[int] | None = None, dlcs: list[str] | None = None) -> None:
+    """A server's mod list as just read: replaces today's rows (lists change during the day),
+    and keeps the current list on the server (mod_ids, hashes, DLC, checked/changed times).
+    hashes and dlcs come only from A2S; a DZSA list leaves the last known ones."""
+    if isinstance(now, dt.datetime):
+        date, at = now.date(), now
+    else:
+        date, at = now, dt.datetime.combine(now, dt.time(), tzinfo=dt.timezone.utc)
+    ids = [wid for wid, _ in mods]
+    for wid, name in mods:
         cur.execute(
             """
             INSERT INTO mods (workshop_id, name_on_servers) VALUES (%s, %s)
@@ -196,15 +208,44 @@ def record_mods(cur, server_id: int, date: dt.date, mods: list[tuple[int, str]],
             """,
             (wid, name),
         )
+    cur.execute("DELETE FROM server_mods WHERE server_id = %s AND date = %s", (server_id, date))
+    seen: set[int] = set()
+    for order, wid in enumerate(ids):
+        if wid in seen:
+            continue
+        seen.add(wid)
         cur.execute(
-            """
-            INSERT INTO server_mods (server_id, mod_id, date, load_order, source)
-            VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT (server_id, mod_id, date) DO UPDATE
-              SET load_order = EXCLUDED.load_order, source = EXCLUDED.source
-            """,
-            (server_id, wid, date, order, source),
+            """INSERT INTO server_mods (server_id, mod_id, date, load_order, source, hash)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (server_id, wid, date, order, source, hashes[order] if hashes and order < len(hashes) else None),
         )
+    cur.execute(
+        """
+        UPDATE servers SET
+            mods_changed_at = CASE WHEN mod_ids IS DISTINCT FROM %(ids)s::bigint[] OR mods_checked_at IS NULL
+                                   THEN %(at)s ELSE mods_changed_at END,
+            mod_ids = %(ids)s::bigint[],
+            mod_hashes = COALESCE(%(hashes)s::bigint[], CASE WHEN mod_ids = %(ids)s::bigint[] THEN mod_hashes END),
+            dlcs = COALESCE(%(dlcs)s::text[], dlcs),
+            mods_checked_at = %(at)s, mods_source = %(source)s
+        WHERE id = %(sid)s
+        """,
+        {"ids": ids, "hashes": hashes, "dlcs": dlcs, "at": at, "source": source, "sid": server_id},
+    )
+
+
+def backfill_last_populated(conn) -> int:
+    """One-off: servers.last_populated from the stored checks."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            UPDATE servers s SET last_populated = p.t
+            FROM (SELECT server_id, max(checked_at) AS t FROM player_checks
+                  WHERE LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players)) > 0
+                  GROUP BY server_id) p
+            WHERE p.server_id = s.id AND (s.last_populated IS NULL OR s.last_populated < p.t)""")
+        n = cur.rowcount
+    conn.commit()
+    return n
 
 
 def mods_needing_details(conn: psycopg.Connection) -> list[int]:
@@ -216,6 +257,22 @@ def mods_needing_details(conn: psycopg.Connection) -> list[int]:
                OR details_fetched_at < now() - make_interval(hours => %s)
             """,
             (config.WORKSHOP_REFRESH_HOURS,),
+        )
+        return [r[0] for r in cur.fetchall()]
+
+
+def busy_mods_needing_details(conn: psycopg.Connection, hours: float) -> list[int]:
+    """Mods on servers that had players in the last day whose Workshop details are older than
+    `hours` (so 'update available' stays accurate for the mods people actually join with)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT m.workshop_id FROM mods m
+            WHERE m.workshop_id IN (SELECT DISTINCT unnest(mod_ids) FROM servers
+                                    WHERE last_populated > now() - interval '24 hours')
+              AND (m.details_fetched_at IS NULL OR m.details_fetched_at < now() - make_interval(secs => %s))
+            """,
+            (hours * 3600,),
         )
         return [r[0] for r in cur.fetchall()]
 
@@ -232,8 +289,8 @@ def save_workshop_items(conn: psycopg.Connection, items) -> None:
                 """
                 INSERT INTO mods (workshop_id, title, author_steam_id, tags, file_size, created_at,
                                   updated_at, subscribers, lifetime_subscribers, favourites, views,
-                                  status, details_fetched_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+                                  status, preview_url, short_description, details_fetched_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
                 ON CONFLICT (workshop_id) DO UPDATE SET
                     title = COALESCE(EXCLUDED.title, mods.title),
                     author_steam_id = COALESCE(EXCLUDED.author_steam_id, mods.author_steam_id),
@@ -246,11 +303,14 @@ def save_workshop_items(conn: psycopg.Connection, items) -> None:
                     favourites = COALESCE(EXCLUDED.favourites, mods.favourites),
                     views = COALESCE(EXCLUDED.views, mods.views),
                     status = EXCLUDED.status,
+                    preview_url = COALESCE(EXCLUDED.preview_url, mods.preview_url),
+                    short_description = COALESCE(EXCLUDED.short_description, mods.short_description),
                     details_fetched_at = now()
                 """,
                 (it.workshop_id, it.title, it.author_steam_id, it.tags, it.file_size,
                  ts(it.created_at), ts(it.updated_at), it.subscribers, it.lifetime_subscribers,
-                 it.favourites, it.views, it.status),
+                 it.favourites, it.views, it.status, getattr(it, "preview_url", None),
+                 getattr(it, "short_description", None)),
             )
             cur.execute(
                 """
@@ -301,6 +361,7 @@ def roll_up_old_checks(conn: psycopg.Connection, days: int = 90) -> int:
     with conn.cursor() as cur:
         cur.execute("DELETE FROM player_checks WHERE checked_at < now() - make_interval(days => %s)", (days,))
         n = cur.rowcount
+        cur.execute("DELETE FROM launcher_reports WHERE received_at < now() - interval '30 days'")
     conn.commit()
     return n
 

@@ -255,6 +255,8 @@ class WorkshopItem:
     favourites: int | None = None
     views: int | None = None
     requires: list[int] | None = None
+    preview_url: str | None = None
+    short_description: str | None = None
 
 
 def _parse_workshop(d: dict) -> WorkshopItem:
@@ -276,6 +278,8 @@ def _parse_workshop(d: dict) -> WorkshopItem:
         favourites=d.get("favorited"),
         views=d.get("views"),
         requires=[int(c["publishedfileid"]) for c in d.get("children", []) if c.get("publishedfileid")],
+        preview_url=d.get("preview_url") or None,
+        short_description=(d.get("short_description") or d.get("file_description") or "")[:500] or None,
     )
 
 
@@ -283,7 +287,8 @@ async def get_workshop_details(client: httpx.AsyncClient, ids: list[int]) -> lis
     out: list[WorkshopItem] = []
     for i in range(0, len(ids), 100):
         batch = ids[i:i + 100]
-        params = {"key": config.STEAM_API_KEY, "includechildren": "true", "includetags": "true"}
+        params = {"key": config.STEAM_API_KEY, "includechildren": "true", "includetags": "true",
+                  "short_description": "true"}
         for n, wid in enumerate(batch):
             params[f"publishedfileids[{n}]"] = str(wid)
         try:

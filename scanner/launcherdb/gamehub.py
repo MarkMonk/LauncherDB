@@ -1,0 +1,139 @@
+"""The DayZ server feed in the GameHub launcher's format (GET /v1/servers).
+
+GameHub (a DayZ launcher with its own mod manager) reads one JSON document with every
+server, then the names and sizes of every mod those servers use:
+
+    {"generatedAt": <ms>, "servers": [...], "modNames": {id: name}, "modSizes": {id: bytes}}
+
+Each server carries the fields GameHub reads (address "ip:gamePort", queryPort, name, map,
+players, maxPlayers, queue, version, perspective, gameTime, battlEye, modded, modIds,
+modsCheckedAt, modsIncomplete, passwordProtected, region, discord, dlcs, lastPopulated),
+plus LauncherDB's own extras, which GameHub ignores until it uses them: id, trust,
+official, country, modsChangedAt, restartEveryMin, wipeDate. Server-level extras next to
+modNames/modSizes: modUpdated (unix seconds) and modStatus (only for mods that are not
+public on the Workshop: removed, banned, hidden; IDs below that never existed on the
+Workshop are servers' own local mods, which a launcher can't download).
+
+Compared with GameHub's old backend: farm listings, fake-count networks, duplicates and
+excluded names are already left out (server_current), players are the honest count, and
+servers below FEED_MIN_TRUST are left out instead of flagged.
+
+Regions use GameHub's eight codes. IPinfo Lite gives the country only, so the United
+States, Canada and Mexico are split into us-east / us-west by the scanner's round-trip time
+from the VPS (an estimate; FEED_US_WEST_RTT_MS).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+
+FEED_MIN_TRUST = int(os.environ.get("FEED_MIN_TRUST", "50"))
+FEED_US_WEST_RTT_MS = int(os.environ.get("FEED_US_WEST_RTT_MS", "125"))
+REGIONS = ("eu", "us-east", "us-west", "ru", "asia", "oce", "sa", "af")
+
+_RU = set("RU BY KZ AM AZ GE KG MD TJ TM UZ MN".split())
+_OCE = set("AU NZ FJ PG NC PF GU".split())
+_SA = set("BR AR CL CO PE VE EC BO PY UY GY SR GF FK "
+          "GT HN SV NI CR PA CU DO HT JM TT BZ PR".split())
+_NA = set("US CA MX".split())
+_AF = set("ZA EG MA DZ TN LY NG KE GH ET TZ UG SN CI CM AO MZ ZW ZM NA BW MU RE SD RW MG".split())
+_ASIA = set("JP KR KP CN HK MO TW SG MY TH VN PH ID IN PK BD LK NP KH LA MM BN "
+            "AE SA QA KW BH OM IL JO LB IQ IR SY YE AF".split())
+
+
+def region(country: str | None, rtt_ms: int | None) -> str:
+    c = (country or "").upper()
+    if c in _NA:
+        return "us-west" if rtt_ms is not None and rtt_ms >= FEED_US_WEST_RTT_MS else "us-east"
+    for code, members in (("ru", _RU), ("oce", _OCE), ("sa", _SA), ("af", _AF), ("asia", _ASIA)):
+        if c in members:
+            return code
+    return "eu"   # Europe, Turkey and anything unknown
+
+
+def _ms(t: dt.datetime | None) -> int | None:
+    return int(t.timestamp() * 1000) if t else None
+
+
+def discord_code(link: str | None) -> dict | None:
+    if not link:
+        return None
+    code = link.rstrip("/").rsplit("/", 1)[-1]
+    return {"code": code, "name": None} if code else None
+
+
+SERVERS_SQL = """
+SELECT server_id, host(ip) AS ip, game_port, query_port, name, map_raw, map, players, max_players,
+       queue, version, perspective, game_time, battleye, modded, mod_ids, mods_checked_at,
+       mods_changed_at, password, country, discord, dlcs, last_populated, trust_score, official,
+       rtt_ms, restart_every_min, wipe_date
+FROM server_current
+WHERE trust_score IS NULL OR trust_score >= %(min_trust)s
+ORDER BY players DESC NULLS LAST, server_id
+"""
+
+MODS_SQL = """
+SELECT workshop_id, coalesce(title, name_on_servers) AS name, file_size, updated_at, status
+FROM mods WHERE workshop_id = ANY(%(ids)s)
+"""
+
+
+def server_out(r: dict) -> dict:
+    mod_ids = r["mod_ids"]
+    modded = bool(r["modded"]) or bool(mod_ids)
+    out = {
+        "address": f"{r['ip']}:{r['game_port'] or r['query_port']}",
+        "queryPort": r["query_port"],
+        "name": r["name"],
+        "map": r["map_raw"] or (r["map"] or "").lower(),
+        "players": r["players"] or 0,
+        "maxPlayers": r["max_players"] or 0,
+        "queue": r["queue"] or 0,
+        "version": r["version"],
+        "perspective": (r["perspective"] or "").upper() or None,
+        "gameTime": r["game_time"],
+        "battlEye": bool(r["battleye"]),
+        "modded": modded,
+        "modIds": [str(m) for m in mod_ids] if mod_ids else [],
+        "modsCheckedAt": _ms(r["mods_checked_at"]),
+        "modsIncomplete": modded and mod_ids is None,
+        "passwordProtected": bool(r["password"]),
+        "region": region(r["country"], r["rtt_ms"]),
+        "discord": discord_code(r["discord"]),
+        "lastPopulated": _ms(r["last_populated"]),
+        # LauncherDB extras
+        "id": r["server_id"],
+        "trust": r["trust_score"],
+        "official": r["official"],
+        "country": r["country"],
+        "modsChangedAt": _ms(r["mods_changed_at"]),
+        "restartEveryMin": r["restart_every_min"],
+        "wipeDate": r["wipe_date"].isoformat() if r["wipe_date"] else None,
+    }
+    if r["dlcs"]:
+        out["dlcs"] = list(r["dlcs"])
+    return out
+
+
+def build(servers: list[dict], mods: list[dict], now: dt.datetime, attribution: dict) -> dict:
+    names, sizes, updated, status = {}, {}, {}, {}
+    for m in mods:
+        k = str(m["workshop_id"])
+        if m["name"]:
+            names[k] = m["name"]
+        if m["file_size"]:
+            sizes[k] = m["file_size"]
+        if m["updated_at"]:
+            updated[k] = int(m["updated_at"].timestamp())
+        if m["status"] and m["status"] != "public":
+            status[k] = m["status"]
+    return {
+        "generatedAt": _ms(now),
+        "servers": [server_out(r) for r in servers],
+        "modNames": names,
+        "modSizes": sizes,
+        "modUpdated": updated,
+        "modStatus": status,
+        "source": "LauncherDB",
+        "attribution": attribution,
+    }

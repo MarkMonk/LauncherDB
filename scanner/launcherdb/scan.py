@@ -27,6 +27,8 @@ class Result:
     farm: bool = False   # a sampled listing from a server farm: info only, not stored as a server
     plist: playerlist.ListSummary | None = None   # A2S_PLAYER summary (counts only)
     settings: dict[str, str] | None = None   # 7 Days to Die, SCUM: A2S_RULES as key/value settings
+    mod_hashes: list[int] | None = None   # DayZ: per mod, as the server reports it (A2S only)
+    dlcs: list[str] | None = None         # DayZ: DLC the server needs (A2S only)
 
     @property
     def list_verdict(self) -> str | None:
@@ -100,11 +102,13 @@ async def _paced(items, worker, rate: float, concurrency: int):
     await asyncio.gather(*tasks)
 
 
-async def _query_server(res: Result, want_rules: bool, players: str | None = None) -> None:
+async def _query_server(res: Result, want_rules: bool | str, players: str | None = None) -> None:
     """players: 'all' asks every answering server for its player list; 'occupied' those with
     players by either count or claiming more than Steam lists (restart times and the fake
-    check); None never."""
-    want_rules = want_rules and not res.farm and (config.IS_DAYZ or config.WANTS_SETTINGS)   # DayZ mods, settings
+    check); None never. want_rules: True, False, or 'occupied' (DayZ mod lists of servers with
+    players, every light check)."""
+    if res.farm or not (config.IS_DAYZ or config.WANTS_SETTINGS):   # DayZ mods, 7DTD settings
+        want_rules = False
     s = res.listed
     if config.IS_SCUM:   # no A2S: everything comes with the master list
         res.info = scum_master.info_for(s)
@@ -126,7 +130,7 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
                 await _retry(lambda: a2s.query_players(s.ip, s.query_port, t), config.QUERY_RETRIES))
         except Exception:  # noqa: BLE001 - some servers don't answer player queries
             pass
-    if not want_rules:
+    if not want_rules or (want_rules == "occupied" and not occupied):
         return
     try:
         raw = await _retry(lambda: a2s.query_rules(s.ip, s.query_port, t), config.QUERY_RETRIES)
@@ -134,7 +138,10 @@ async def _query_server(res: Result, want_rules: bool, players: str | None = Non
             res.settings = sdtd.decode(raw)
             return
         decoded = dayz_rules.decode(raw)
-        res.mods = [(m.workshop_id, m.name) for m in decoded.mods if m.workshop_id > 0]
+        mods = [m for m in decoded.mods if m.workshop_id > 0 and not m.dlc]
+        res.mods = [(m.workshop_id, m.name) for m in mods]
+        res.mod_hashes = [m.hash for m in mods]
+        res.dlcs = sorted({dayz_rules.dlc_slug(m.name) for m in decoded.mods if m.dlc})
         res.mods_source = "a2s"
     except Exception as e:  # noqa: BLE001
         res.rules_error = type(e).__name__
@@ -281,7 +288,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 rtt_ms=info.rtt_ms if info else None,
             )
             if with_mods and r.mods is not None:
-                db.record_mods(cur, sid, now.date(), r.mods, r.mods_source)
+                db.record_mods(cur, sid, now, r.mods, r.mods_source, r.mod_hashes, r.dlcs)
     conn.commit()
 
 
@@ -354,6 +361,16 @@ async def full_scan() -> None:
         conn.close()
 
 
+async def _refresh_busy_mods(conn, client: httpx.AsyncClient) -> None:
+    """Workshop details (size, last update, removed/banned) for mods on servers with players,
+    if older than WORKSHOP_BUSY_REFRESH_HOURS: launchers compare them with what's installed."""
+    ids = db.busy_mods_needing_details(conn, config.WORKSHOP_BUSY_REFRESH_HOURS)
+    if ids:
+        items = await steam.get_workshop_details(client, ids)
+        db.save_workshop_items(conn, items)
+        log.info("Workshop details refreshed for %d mods on busy servers", len(items))
+
+
 async def light_check() -> None:
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     conn = db.connect()
@@ -362,10 +379,20 @@ async def light_check() -> None:
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
             listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
-            await _paced(results + samples, lambda r: _query_server(r, want_rules=False, players="occupied"),
+            rules = "occupied" if config.IS_DAYZ and config.LIGHT_MOD_LISTS else False
+            await _paced(results + samples, lambda r: _query_server(r, want_rules=rules, players="occupied"),
                          0 if config.IS_SCUM else config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
-            _write_results(conn, results, now, with_mods=False)
+            if rules:   # DayZ: fresh mod lists for servers with players, every check
+                read = [r for r in results if r.mods is not None]
+                await _dzsa_pass(client, [r for r in results if r.info and r.info.players > 0 and r.mods is None
+                                          and getattr(r, "rules_error", None)])
+                log.info("Mod lists read for %d servers with players (%d via DZSA)",
+                         sum(1 for r in results if r.mods is not None),
+                         sum(1 for r in results if r.mods is not None) - len(read))
+            _write_results(conn, results, now, with_mods=bool(rules))
+            if rules:
+                await _refresh_busy_mods(conn, client)
             _save_farms(conn, farm_map, samples, now)
             await _hosting(conn, client, results, farm_map)
             farm_listings = sum(f.count for f in farm_map.values())

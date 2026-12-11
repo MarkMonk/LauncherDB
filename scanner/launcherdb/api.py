@@ -43,7 +43,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import config, restarts
+from . import config, gamehub, restarts
 
 log = logging.getLogger(__name__)
 
@@ -395,6 +395,72 @@ def health():
             out["ok"] = False
             out["games"][g] = {"error": "database unavailable"}
     return JSONResponse(json.loads(json.dumps(out, default=_json_default)), status_code=200 if out["ok"] else 503)
+
+
+# ---------------------------------------------------------------- GameHub launcher feed
+
+FEED_SECONDS = int(os.environ.get("FEED_CACHE_SECONDS", "60"))
+REPORT_MAX_BYTES = 256 * 1024
+REPORTS_PER_MINUTE = int(os.environ.get("REPORTS_PER_MINUTE", "20"))   # per sender (in memory only)
+_reports: dict[str, deque] = defaultdict(deque)
+_feed: dict[str, Any] = {"at": 0.0, "body": b"", "etag": ""}
+_feed_lock = threading.Lock()
+
+
+def _feed_body() -> tuple[bytes, str]:
+    """The feed, built at most once per FEED_SECONDS (one builder at a time)."""
+    with _feed_lock:
+        if time.monotonic() - _feed["at"] < FEED_SECONDS and _feed["body"]:
+            return _feed["body"], _feed["etag"]
+        now = dt.datetime.now(dt.timezone.utc)
+        servers = _rows("dayz", gamehub.SERVERS_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
+        ids = sorted({m for r in servers for m in (r["mod_ids"] or [])})
+        mods = _rows("dayz", gamehub.MODS_SQL, {"ids": ids}) if ids else []
+        doc = gamehub.build(servers, mods, now, ATTRIBUTION)
+        body = json.dumps(doc, default=_json_default, separators=(",", ":")).encode()
+        etag = '"' + hashlib.sha1(body).hexdigest()[:20] + '"'
+        _feed.update(at=time.monotonic(), body=body, etag=etag)
+        return body, etag
+
+
+@app.get("/v1/servers", tags=["launcher"], summary="DayZ servers for launchers (GameHub format)")
+def launcher_servers(request: Request):
+    """Every visible DayZ server in the GameHub launcher's format, with mod names and sizes.
+    No key needed; built once a minute and cached by Cloudflare. Fields: see launcherdb/gamehub.py."""
+    body, etag = _feed_body()
+    headers = {"ETag": etag, "Cache-Control": f"public, max-age={FEED_SECONDS}, s-maxage={FEED_SECONDS}"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
+
+
+@app.post("/v1/servers/mods", tags=["launcher"], status_code=202,
+          summary="Mod lists reported by launchers (stored for review)")
+async def launcher_mod_report(request: Request):
+    """GameHub posts the mod lists it reads from servers here. The format isn't settled yet, so
+    reports are kept as sent (no IP address or other client details) for review, and not used."""
+    sender = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
+    now_m = time.monotonic()
+    with _feed_lock:
+        q = _reports[sender]
+        while q and now_m - q[0] > 60:
+            q.popleft()
+        if len(q) >= REPORTS_PER_MINUTE:
+            raise HTTPException(429, "Too many reports")
+        q.append(now_m)
+        if len(_reports) > 50000:
+            _reports.clear()
+    raw = await request.body()
+    if len(raw) > REPORT_MAX_BYTES:
+        raise HTTPException(413, "Report too large")
+    try:
+        body = json.loads(raw or b"null")
+    except ValueError:
+        raise HTTPException(400, "Body must be JSON")
+    with _pool("dayz").connection() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO public.launcher_reports (body, bytes) VALUES (%s, %s)",
+                    (psycopg.types.json.Jsonb(body), len(raw)))
+    return {"accepted": True}
 
 
 @app.get("/v1/games", tags=["general"])

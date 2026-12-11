@@ -126,6 +126,9 @@ def _history_catch_up(conn) -> None:
         daily, updates = db.seed_mod_history(conn)
         n = db.refresh_names(conn, now.date()) if db.meta_get(conn, "names_version") != names.PARSER_VERSION else 0
         db.meta_set(conn, "names_version", names.PARSER_VERSION)
+        if db.meta_get(conn, "last_populated_backfill") is None:
+            log.info("Last-populated times filled for %d servers", db.backfill_last_populated(conn))
+            db.meta_set(conn, "last_populated_backfill", "1")
         if config.IS_SDTD:   # servers stored before 7DTD got its community label
             fixed = db.label_unknown_community(conn)
             if fixed:
