@@ -146,3 +146,17 @@ def test_docs_offer_key_authorisation(client):
     assert {"type": "apiKey", "in": "header", "name": "X-API-Key"}.items() <= next(
         v for v in schemes.values() if v.get("in") == "header").items()
     assert client.get("/docs").status_code == 200
+
+
+def test_changing_the_owner_key_revokes_the_old_one(client, monkeypatch):
+    from launcherdb import api
+    assert client.get("/v1/admin/usage", headers={"X-API-Key": OWNER}).status_code == 200
+    made = client.post("/v1/admin/keys", json={"name": "site", "tier": "free"}, headers={"X-API-Key": OWNER})
+    site_key = made.json()["key"]
+    new = "ldb_owner-new-key-9876543210"
+    monkeypatch.setenv("API_OWNER_KEY", new)
+    api.ensure_owner_key()
+    api.KEYS.load(force=True)
+    assert client.get("/v1/admin/usage", headers={"X-API-Key": new}).status_code == 200
+    assert client.get("/v1/admin/usage", headers={"X-API-Key": OWNER}).status_code in (401, 403)
+    assert client.get("/v1/dayz/servers", headers={"X-API-Key": site_key}).status_code == 200   # other keys kept

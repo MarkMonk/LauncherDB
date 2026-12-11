@@ -171,6 +171,15 @@ def ensure_owner_key() -> None:
                ON CONFLICT (key_hash) DO UPDATE SET tier = 'owner', revoked_at = NULL""",
             (hash_key(key), key[:8]),
         )
+        # A changed API_OWNER_KEY replaces the old one: earlier owner keys from the
+        # environment stop working (keys made through /v1/admin/keys are left alone).
+        cur.execute(
+            """UPDATE public.api_keys SET revoked_at = now()
+               WHERE name = 'owner (API_OWNER_KEY)' AND key_hash <> %s AND revoked_at IS NULL""",
+            (hash_key(key),),
+        )
+        if cur.rowcount:
+            log.info("Revoked %d earlier owner key(s) from %s", cur.rowcount, OWNER_KEY_ENV)
 
 
 def _route_name(request: Request) -> str:
