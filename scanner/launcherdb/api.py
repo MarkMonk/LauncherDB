@@ -43,7 +43,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import config, gamehub, restarts
+from . import config, gamehub, mod_versions, restarts
 
 log = logging.getLogger(__name__)
 
@@ -800,6 +800,15 @@ def fake_networks(request: Request, game: str, key: Key = Depends(require_owner)
     g = _game(game)
     return answer(request, lambda: {"game": g, "networks": _rows(
         g, "SELECT * FROM fake_networks ORDER BY servers DESC NULLS LAST LIMIT 200")})
+
+
+@app.get("/v1/dayz/admin/mod-hashes", tags=["owner"])
+def mod_hashes(request: Request, key: Key = Depends(require_owner)):
+    """Does the hash servers report for a mod change when the mod updates? See mod_versions.py."""
+    def build():
+        with _pool("dayz").connection() as conn:
+            return mod_versions.report(conn, examples=50)
+    return answer(request, build)
 
 
 @app.get("/v1/{game}/admin/providers", tags=["owner"])

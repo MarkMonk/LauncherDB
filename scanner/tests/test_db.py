@@ -1028,3 +1028,39 @@ async def test_light_checks_keep_mod_lists_dlc_and_hashes_fresh(conn, monkeypatc
         cur.execute("SELECT mods_changed_at > (SELECT min(started_at) FROM scan_runs) FROM servers WHERE ip = '1.1.1.1'")
         assert cur.fetchone()[0]
     assert fetched == [2545327648]                    # only the new mod needed details
+
+
+def test_mod_hash_tracking_detects_version_hashes(conn, monkeypatch):
+    from launcherdb import db, mod_versions
+    monkeypatch.setattr(mod_versions, "MIN_UPDATES", 2)
+    t0 = dt.datetime(2026, 12, 11, 16, 37, tzinfo=dt.timezone.utc)
+    with conn.cursor() as cur:
+        sids = []
+        for i in range(3):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                           VALUES ('dayz', %s, 27016, now(), now()) RETURNING id""", (f"10.1.0.{i}",))
+            sids.append(cur.fetchone()[0])
+        for sid in sids:   # mods 1 and 2 at hashes 11 and 22; mod 3 (DZSA list) has no hashes
+            db.record_mods(cur, sid, t0, [(1, "A"), (2, "B")], "a2s", [11, 22], [])
+    conn.commit()
+    assert mod_versions.record(conn, t0, now=t0) == 2
+    assert mod_versions.report(conn, now=t0)["verdict"] == "collecting"
+
+    # Both mods update on the Workshop; mod 1's servers report a new hash after restarting, mod 2's don't.
+    with conn.cursor() as cur:
+        for m in (1, 2):
+            cur.execute("INSERT INTO mod_updates (mod_id, updated_at, first_seen) VALUES (%s, %s, %s)",
+                        (m, t0 + dt.timedelta(hours=1), t0 + dt.timedelta(hours=1)))
+        t1 = t0 + dt.timedelta(hours=4)
+        db.record_mods(cur, sids[0], t1, [(1, "A"), (2, "B")], "a2s", [111, 22], [])   # restarted
+        for sid in sids[1:]:                                                                # not yet
+            db.record_mods(cur, sid, t1, [(1, "A"), (2, "B")], "a2s", [11, 22], [])
+    conn.commit()
+    mod_versions.record(conn, t1, now=t1)
+    rep = mod_versions.report(conn, now=t1, examples=5)
+    assert rep["updates_seen"] == 2 and rep["updates_pending"] == 1 and rep["new_hash_after_update"] == 1
+    assert rep["mods_with_2_hashes"] == 1 and rep["mods_with_1_hash"] == 1
+
+    later = t0 + dt.timedelta(hours=20)   # mod 2 settles without a new hash: half and half -> unclear
+    rep = mod_versions.report(conn, now=later)
+    assert rep["updates_settled"] == 2 and rep["no_new_hash_after_update"] == 1 and rep["verdict"] == "unclear"

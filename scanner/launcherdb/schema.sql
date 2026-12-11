@@ -453,3 +453,15 @@ CREATE TABLE IF NOT EXISTS launcher_reports (
     bytes       INTEGER     NOT NULL,
     body        JSONB
 );
+
+-- Each hash DayZ servers report for a mod (A2S_RULES), with when it was first and last seen and on
+-- how many servers at the last sighting. Used to test whether the hash follows the mod's Workshop
+-- version (mod_versions.py).
+CREATE TABLE IF NOT EXISTS mod_hashes (
+    mod_id     BIGINT      NOT NULL,
+    hash       BIGINT      NOT NULL,
+    first_seen TIMESTAMPTZ NOT NULL,
+    last_seen  TIMESTAMPTZ NOT NULL,
+    servers    INTEGER     NOT NULL,
+    PRIMARY KEY (mod_id, hash)
+);

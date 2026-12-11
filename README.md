@@ -134,6 +134,14 @@ DLC it needs (`dlcs`, e.g. `livonia`, `frostline`; never stored as mods), when i
 fresh Workshop details (title, size, update date, preview image, short description) every
 `WORKSHOP_BUSY_REFRESH_HOURS` (1.75), so a launcher sees an update within about 2 hours.
 
+**Mod version test (`mod_versions.py`).** After every DayZ check, each (mod, hash) pair servers
+report is kept in `mod_hashes` (first/last seen, servers). For each Workshop update seen since
+then, it checks whether a new hash appeared for that mod within 24 hours (servers pick up an
+update at their next restart). After 20 settled updates the verdict is `tracks_version` (≥ 80 %
+got a new hash: the hash tells which version a server runs, so outdated servers can be flagged),
+`fixed` (≤ 20 %) or `unclear`. Logged as `LAUNCHERDB_MODHASH` after each check; full report with
+examples at `GET /v1/dayz/admin/mod-hashes` (owner).
+
 ### Hosting providers
 
 With `IPINFO_TOKEN` set (a free IPinfo Lite token), each new server or farm IP is looked up

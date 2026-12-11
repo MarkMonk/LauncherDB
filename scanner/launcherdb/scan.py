@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, names, networks,
-               playerlist, rdap, restarts, rust_tags, scum, scum_master, sdtd, steam, totals, current)
+               playerlist, rdap, restarts, rust_tags, scum, scum_master, sdtd, steam, totals, current, mod_versions)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -199,6 +199,8 @@ def after_check(conn, checked_at: dt.datetime) -> None:
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Current state refresh failed")
+    if config.IS_DAYZ:   # does a mod's hash change with its Workshop version? (mod_versions.py)
+        mod_versions.record_and_log(conn, checked_at)
 
 
 def analyse(conn) -> None:
