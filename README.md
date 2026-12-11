@@ -307,6 +307,13 @@ Read-only JSON for websites and launchers, every game in one service. Interactiv
 Tunnel; Always Use HTTPS, TLS 1.2+). The container publishes no port, so the VPS's IP doesn't
 answer web requests.
 
+- **Data credit.** The `country` field, by-country stats and hosting details come from
+  IPinfo Lite (CC BY-SA 4.0), so `/docs` and every answer containing them (`/v1/games`,
+  servers, server detail, stats, mod detail) carry an `attribution` field with "IP address data
+  powered by IPinfo". Key holders who show or pass on that data must keep the credit and share
+  that data under the same licence. Nothing implies endorsement by Valve, Steam or game
+  developers (Steam Web API terms). BattleMetrics history stays owner-only: its terms allow
+  no public or commercial use without written permission.
 - **Keys.** Every endpoint except `/v1/health` needs a key in the `X-API-Key` header (or
   `?key=`). Only a SHA-256 of each key is stored (`api_keys`). `free` keys see visible servers,
   stats, mods and history; the `owner` key (from `API_OWNER_KEY`) also sees trust reasons,

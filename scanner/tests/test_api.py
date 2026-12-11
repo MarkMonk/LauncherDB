@@ -160,3 +160,14 @@ def test_changing_the_owner_key_revokes_the_old_one(client, monkeypatch):
     assert client.get("/v1/admin/usage", headers={"X-API-Key": new}).status_code == 200
     assert client.get("/v1/admin/usage", headers={"X-API-Key": OWNER}).status_code in (401, 403)
     assert client.get("/v1/dayz/servers", headers={"X-API-Key": site_key}).status_code == 200   # other keys kept
+
+
+def test_ipinfo_credit_in_docs_and_answers(client):
+    h = {"X-API-Key": OWNER}
+    spec = client.get("/openapi.json").json()
+    assert "IP address data powered by IPinfo" in spec["info"]["description"]
+    for path in ("/v1/games", "/v1/dayz/servers", "/v1/dayz/stats"):
+        body = client.get(path, headers=h).json()
+        assert body["attribution"]["ip_data"].startswith("IP address data powered by IPinfo"), path
+    sid = client.get("/v1/dayz/servers", headers=h).json()["servers"][0]["id"]
+    assert "attribution" in client.get(f"/v1/dayz/servers/{sid}", headers=h).json()

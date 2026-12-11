@@ -13,7 +13,11 @@ api_usage every minute. Answers carry an ETag; send it back in If-None-Match to 
 304 when nothing changed (the data changes once per check, every 2 hours).
 
 Data comes from server_current (rebuilt after every check), check_totals and the daily
-tables of each game's schema (DayZ: public, Rust: rust).
+tables of each game's schema (DayZ: public, Rust: rust, 7 Days to Die: sdtd, SCUM: scum).
+
+Answers that contain IPinfo Lite data (country, hosting) carry an "attribution" field: IPinfo
+Lite is CC BY-SA 4.0 and needs the credit "IP address data powered by IPinfo". BattleMetrics
+data stays owner-only: its terms allow no public or commercial use without written permission.
 """
 from __future__ import annotations
 
@@ -343,13 +347,29 @@ async def lifespan(app: FastAPI):
         _pools.clear()
 
 
+# IPinfo Lite (country and hosting per server IP) is CC BY-SA 4.0: it needs this credit, and
+# anyone passing the data on must keep it (https://ipinfo.io/attribution).
+IP_CREDIT = "IP address data powered by IPinfo (https://ipinfo.io), CC BY-SA 4.0"
+ATTRIBUTION = {
+    "ip_data": IP_CREDIT,
+    "note": "Keep this credit wherever you show the country or hosting fields. LauncherDB is not "
+            "affiliated with or endorsed by Valve, Steam or any game's developer.",
+}
+
 app = FastAPI(
     title="LauncherDB API",
     version="1.0",
     description=(
-        "Game servers (DayZ, Rust) and DayZ mods, checked every 2 hours, with fake, farm and duplicate "
-        "listings removed and honest player counts. Send your key in the `X-API-Key` header. "
-        "Answers carry an ETag: send it back in `If-None-Match` and you get 304 when nothing changed."
+        "Game servers (DayZ, Rust, 7 Days to Die, SCUM) and DayZ mods, checked every 2 hours, with fake, "
+        "farm and duplicate listings removed and honest player counts. Send your key in the `X-API-Key` "
+        "header. Answers carry an ETag: send it back in `If-None-Match` and you get 304 when nothing changed."
+        "\n\n**Data credit.** "
+        "[IP address data powered by IPinfo](https://ipinfo.io): the `country` field, the by-country stats "
+        "and hosting details come from IPinfo Lite, licensed "
+        "[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). If you show or pass on that data, "
+        "keep the line \"IP address data powered by IPinfo\" with a link to ipinfo.io, and share that data "
+        "under the same licence. Responses that contain it carry an `attribution` field."
+        "\n\nLauncherDB is not affiliated with or endorsed by Valve, Steam or any game's developer."
     ),
     lifespan=lifespan,
 )
@@ -390,7 +410,7 @@ def games(request: Request, key: Key = Depends(require_key)):
             except NoData:
                 r = {"last_check": None, "servers": 0, "servers_with_players": 0, "players": 0}
             out.append({"game": g, "name": info["name"], **r})
-        return {"games": out}
+        return {"games": out, "attribution": ATTRIBUTION}
     return answer(request, build)
 
 
@@ -447,7 +467,7 @@ def servers(
         rows = _rows(g, f"SELECT * FROM server_current WHERE {sql_where} ORDER BY {SORTS[sort]} "
                         f"LIMIT %(limit)s OFFSET %(offset)s", {**p, "limit": limit, "offset": offset})
         return {"game": g, "checked_at": total["t"], "total": total["n"], "limit": limit, "offset": offset,
-                "servers": [server_out(r, now) for r in rows]}
+                "servers": [server_out(r, now) for r in rows], "attribution": ATTRIBUTION}
     return answer(request, build)
 
 
@@ -486,6 +506,7 @@ def server(request: Request, game: str, server_id: int, key: Key = Depends(requi
                                    ORDER BY last_seen DESC LIMIT 10""", (server_id,))
         if key.tier == "owner":
             out["owner"] = _owner_details(g, server_id)
+        out["attribution"] = ATTRIBUTION
         return out
     return answer(request, build)
 
@@ -561,6 +582,7 @@ def stats(request: Request, game: str, key: Key = Depends(require_key)):
             "servers_with_players": sum(k["with_players"] for k in kinds),
             "steam_total_players": steam["steam_total_players"] if steam else None,
             "peak_24h": peak, "by_kind": kinds, "by_map": maps, "by_country": countries,
+            "attribution": ATTRIBUTION,
         }
     return answer(request, build)
 
@@ -642,6 +664,7 @@ def mod(request: Request, game: str, mod_id: int, key: Key = Depends(require_key
             g, "SELECT updated_at FROM mod_updates WHERE mod_id = %s ORDER BY updated_at DESC LIMIT 200", (mod_id,))]
         m["subscribers_by_day"] = _rows(
             g, "SELECT date, subscribers FROM mod_daily WHERE mod_id = %s ORDER BY date DESC LIMIT 365", (mod_id,))
+        m["attribution"] = ATTRIBUTION
         return m
     return answer(request, build)
 
