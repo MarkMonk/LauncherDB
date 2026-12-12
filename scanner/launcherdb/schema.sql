@@ -488,3 +488,6 @@ CREATE TABLE IF NOT EXISTS mod_current (
 );
 -- Mods a server runs in a version older than the Workshop's (load order), as of its last A2S read.
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS mods_outdated BIGINT[];
+
+-- Lookups by day (latest lists for server_current, yesterday vs today in mod_versions).
+CREATE INDEX IF NOT EXISTS server_mods_date_idx ON server_mods (date);

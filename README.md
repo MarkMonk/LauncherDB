@@ -157,8 +157,9 @@ counts plus the most outdated mods in the owner report.
 Checks on the reading itself (in `LAUNCHERDB_MODHASH` and the owner report): mods with several
 hashes by pattern (`one_main`: most servers on one hash, the rest likely old versions;
 `per_server`: nearly every server its own hash, so flags on that mod are doubtful; `split`), new
-hashes seen with and without a Workshop update in the 48 hours before, and servers flagged for
-over 2 days.
+hashes seen with and without a Workshop update in the 48 hours before (inflated by servers read
+for the first time), the same server's hash for the same mod yesterday vs today, changed with or
+without an update (`same_server`, the real test), and servers flagged for over 2 days.
 
 Start-up history imports are spaced per game (DayZ 2 min, Rust 7, 7DTD 12, SCUM 17;
 `STARTUP_IMPORTS_DELAY_MIN`) so a deploy doesn't hit the BattleMetrics rate limit.

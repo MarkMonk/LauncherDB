@@ -1189,3 +1189,24 @@ def test_version_checks_spot_per_server_hashes(conn):
     assert multi["one_main"]["mods"] == 1   # mod 8: 4 of 5 servers on hash 80
     assert rep["new_hashes"] == {"after_an_update": 0, "without_an_update": 1}
     assert rep["flagged_over_2_days"] == {"servers": 0, "mods": 0}
+
+
+def test_same_server_hash_changes_with_and_without_updates(conn):
+    from launcherdb import db, mod_versions
+    d1 = dt.datetime(2026, 12, 11, 20, 37, tzinfo=dt.timezone.utc)
+    d2 = d1 + dt.timedelta(days=1)
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       VALUES ('dayz', '10.5.0.1', 27016, now(), now()) RETURNING id""")
+        sid = cur.fetchone()[0]
+        db.record_mods(cur, sid, d1, [(1, "A"), (2, "B"), (3, "C")], "a2s", [10, 20, 30], [])
+        cur.execute("INSERT INTO mods (workshop_id) VALUES (1) ON CONFLICT DO NOTHING")
+        cur.execute("INSERT INTO mod_updates (mod_id, updated_at) VALUES (1, %s)", (d1 + dt.timedelta(hours=3),))
+        # next day: mod 1 changed after its update, mod 2 changed with no update, mod 3 the same
+        db.record_mods(cur, sid, d2, [(1, "A"), (2, "B"), (3, "C")], "a2s", [11, 21, 30], [])
+    conn.commit()
+    mod_versions.record(conn, d2, now=d2)
+    same = mod_versions.report(conn, now=d2, examples=3)["same_server"]
+    assert same["day"] == "2026-12-12" and same["pairs"] == 3
+    assert same["changed_after_update"] == 1 and same["changed_without_update"] == 1
+    assert same["examples"][0]["mod_id"] == 2
