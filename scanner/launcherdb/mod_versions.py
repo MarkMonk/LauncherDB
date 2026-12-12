@@ -221,8 +221,9 @@ def _checks(conn, now: dt.datetime, latest: dt.datetime, started: dt.datetime, e
       first time (empty ones only at the daily full scan), whose older versions are new to us;
       same_server is the real test.
     same_server: the same server's hash for the same mod, yesterday vs today, changed with or
-      without a Workshop update of that mod in the window (the cleanest test: a hash that changes
-      with no update means flags on that mod are doubtful).
+      without a Workshop update of that mod in the window. Changes without one are split into a
+      move to a hash other servers already had (catching up to a known version, e.g. an update
+      older than the window: fine) and a move to a hash nobody had (doubtful; examples list these).
     flagged_over_2_days: servers still flagged for a mod whose current version appeared over
       48 hours ago (an owner not updating, or a copy whose hash never matches).
     """
@@ -272,18 +273,26 @@ def _checks(conn, now: dt.datetime, latest: dt.datetime, started: dt.datetime, e
                 """
                 WITH pairs AS (
                     SELECT a.mod_id, a.hash <> b.hash AS changed,
+                           EXISTS (SELECT 1 FROM mod_hashes h WHERE h.mod_id = a.mod_id AND h.hash = a.hash
+                                     AND h.first_seen < %(day)s::date) AS known,
                            EXISTS (SELECT 1 FROM mod_updates u WHERE u.mod_id = a.mod_id
                                      AND u.updated_at >= %(day)s::date - 2 AND u.updated_at < %(day)s::date + 1) AS upd
                     FROM server_mods a JOIN server_mods b
                       ON b.server_id = a.server_id AND b.mod_id = a.mod_id AND b.date = %(day)s::date - 1
                     WHERE a.date = %(day)s AND a.hash IS NOT NULL AND b.hash IS NOT NULL
                 )
-                SELECT count(*), count(*) FILTER (WHERE changed AND upd), count(*) FILTER (WHERE changed AND NOT upd)
+                SELECT count(*), count(*) FILTER (WHERE changed AND upd), count(*) FILTER (WHERE changed AND NOT upd),
+                       count(*) FILTER (WHERE changed AND NOT upd AND known)
                 FROM pairs
                 """, {"day": day})
-            pairs, with_upd, without = cur.fetchone()
+            pairs, with_upd, without, to_known = cur.fetchone()
             same.update({"pairs": pairs, "changed_after_update": with_upd, "changed_without_update": without,
-                         "share_changed_without_update": round(without / pairs, 4) if pairs else None})
+                         "share_changed_without_update": round(without / pairs, 4) if pairs else None,
+                         # of those: moved to a hash other servers already had before today (catching
+                         # up to a known version, e.g. an update older than the window) vs to a hash
+                         # nobody had (the doubtful kind)
+                         "without_update_to_known_hash": to_known,
+                         "without_update_to_new_hash": without - to_known})
             if examples and without:
                 cur.execute(
                     """
@@ -292,6 +301,8 @@ def _checks(conn, now: dt.datetime, latest: dt.datetime, started: dt.datetime, e
                       ON b.server_id = a.server_id AND b.mod_id = a.mod_id AND b.date = %(day)s::date - 1
                     LEFT JOIN mods m ON m.workshop_id = a.mod_id
                     WHERE a.date = %(day)s AND a.hash <> b.hash
+                      AND NOT EXISTS (SELECT 1 FROM mod_hashes h WHERE h.mod_id = a.mod_id AND h.hash = a.hash
+                                        AND h.first_seen < %(day)s::date)
                       AND NOT EXISTS (SELECT 1 FROM mod_updates u WHERE u.mod_id = a.mod_id
                                         AND u.updated_at >= %(day)s::date - 2 AND u.updated_at < %(day)s::date + 1)
                     GROUP BY 1, 2 ORDER BY 3 DESC LIMIT %(n)s
