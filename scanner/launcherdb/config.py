@@ -76,6 +76,11 @@ WORKSHOP_REFRESH_HOURS = _int("WORKSHOP_REFRESH_HOURS", 20)
 LIGHT_MOD_LISTS = os.environ.get("LIGHT_MOD_LISTS", "1") == "1"   # DayZ: mod lists at every light check
 WORKSHOP_BUSY_REFRESH_HOURS = _float("WORKSHOP_BUSY_REFRESH_HOURS", 1.75)
 
+# Start-up history imports, spaced per game so that after a deploy the scanners don't all query
+# BattleMetrics at once (its rate limit made requests fail). Minutes after start-up.
+_STARTUP_IMPORT_MIN = {"dayz": 2, "rust": 7, "7dtd": 12, "scum": 17}
+STARTUP_IMPORTS_DELAY_MIN = float(os.environ.get("STARTUP_IMPORTS_DELAY_MIN", _STARTUP_IMPORT_MIN.get(GAME, 2)))
+
 # Schedules (cron syntax, UTC).
 FULL_SCAN_CRON = os.environ.get("FULL_SCAN_CRON", "7 4 * * *")
 LIGHT_CHECK_CRON = os.environ.get("LIGHT_CHECK_CRON", "37 */2 * * *")

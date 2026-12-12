@@ -175,7 +175,8 @@ def serve() -> None:
     sched.add_job(_imports, CronTrigger.from_crontab(config.IMPORTS_CRON, timezone="UTC"),
                   id="imports", max_instances=1, coalesce=True)
     if _imports_pending():
-        sched.add_job(_imports, "date", run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2),
+        delay = dt.timedelta(minutes=config.STARTUP_IMPORTS_DELAY_MIN)   # spaced per game (config)
+        sched.add_job(_imports, "date", run_date=dt.datetime.now(dt.timezone.utc) + delay,
                       id="startup-imports")
     if config.RUN_FULL_SCAN_ON_START and not _full_scan_done_today():
         sched.add_job(_run, "date", run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5),

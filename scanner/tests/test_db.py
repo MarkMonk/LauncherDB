@@ -1161,3 +1161,31 @@ def test_outdated_mods_after_a_workshop_update(conn):
     rep = mod_versions.report(conn, now=t0 + 30 * h, examples=5)
     assert rep["servers_with_outdated_mods"] == 1 and rep["most_outdated"][0]["mod_id"] == 1
     assert rep["current_versions"]["after_update"]["mods"] == 1
+
+
+def test_version_checks_spot_per_server_hashes(conn):
+    from launcherdb import db, mod_versions
+    t0 = dt.datetime(2026, 12, 12, 10, 37, tzinfo=dt.timezone.utc)
+    h = dt.timedelta(hours=1)
+    with conn.cursor() as cur:
+        sids = []
+        for i in range(5):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                           VALUES ('dayz', %s, 27016, now(), now()) RETURNING id""", (f"10.4.0.{i}",))
+            sids.append(cur.fetchone()[0])
+        # mod 7: every server its own hash; mod 8: one main hash, one server on another
+        for i, sid in enumerate(sids):
+            db.record_mods(cur, sid, t0, [(7, "X"), (8, "Y")], "a2s", [700 + i, 80 if i else 81], [])
+    conn.commit()
+    mod_versions.record(conn, t0, now=t0)
+    with conn.cursor() as cur:   # +5h: server 0 shows a new hash for mod 8 with no update behind it
+        for i, sid in enumerate(sids):
+            db.record_mods(cur, sid, t0 + 5 * h, [(7, "X"), (8, "Y")], "a2s", [700 + i, 82 if i == 0 else 80], [])
+    conn.commit()
+    mod_versions.record(conn, t0 + 5 * h, now=t0 + 5 * h)
+    rep = mod_versions.report(conn, now=t0 + 5 * h, examples=3)
+    multi = rep["multi_hash"]
+    assert multi["per_server"]["mods"] == 1 and multi["per_server"]["examples"][0]["mod_id"] == 7
+    assert multi["one_main"]["mods"] == 1   # mod 8: 4 of 5 servers on hash 80
+    assert rep["new_hashes"] == {"after_an_update": 0, "without_an_update": 1}
+    assert rep["flagged_over_2_days"] == {"servers": 0, "mods": 0}

@@ -27,8 +27,9 @@ the version. refresh_current() uses that after every check:
     majority       several hashes, none known to be newer: the most used one is shown, but
                    no server is called outdated
   servers.mods_outdated: the mods each server (read by A2S in this check) runs in a version
-  older than the Workshop's, in load order. Players whose launcher has the new version
-  would get a version mismatch joining that server.
+  older than the Workshop's, in load order. Players whose launcher has the new version may
+  not be able to join: DayZ refuses unequal mods on servers that enforce them (EQUAL_MOD) and
+  can kick for data verification errors; on other servers they may join, with possible issues.
 """
 from __future__ import annotations
 
@@ -192,6 +193,7 @@ def report(conn, now: dt.datetime | None = None, examples: int = 0) -> dict:
         cur.execute("""SELECT count(*), coalesce(sum(cardinality(mods_outdated)), 0) FROM servers
                        WHERE mods_outdated IS NOT NULL""")
         out["servers_with_outdated_mods"], out["outdated_mod_uses"] = cur.fetchone()
+    out.update(_checks(conn, now, latest, started, examples))
     if examples:
         with conn.cursor(row_factory=tuple_row) as cur:
             cur.execute("""SELECT u.mod_id, coalesce(m.title, m.name_on_servers), count(*) AS servers
@@ -202,6 +204,68 @@ def report(conn, now: dt.datetime | None = None, examples: int = 0) -> dict:
         out["examples"] = [
             {"mod_id": r[0], "workshop_updated": r[1].isoformat(), "new_hash": r[3], "pending": r[4],
              "servers": r[5]} for r in rows[:examples]]
+    return out
+
+
+def _checks(conn, now: dt.datetime, latest: dt.datetime, started: dt.datetime, examples: int) -> dict:
+    """Checks on the version reading itself (false-flag risks).
+
+    multi_hash: mods seen with several hashes in the latest checks, by pattern -
+      one_main   ≥ 70 % of servers on one hash (the rest most likely older versions)
+      per_server ≥ 3 hashes, ≥ 80 % of them on a single server each, no hash on half the
+                 servers (looks like each server has its own copy: the hash is not just the
+                 version for this mod, so a flag on it is doubtful)
+      split      anything else
+    new_hashes: hashes first seen after tracking began (and its first 3 hours), with or without
+      a Workshop update of that mod in the 48 hours before. Many without would mean hashes
+      change for other reasons than versions (or long-offline servers coming back on old ones).
+    flagged_over_2_days: servers still flagged for a mod whose current version appeared over
+      48 hours ago (an owner not updating, or a copy whose hash never matches).
+    """
+    out: dict = {}
+    with conn.cursor(row_factory=tuple_row) as cur:
+        cur.execute(
+            """
+            WITH m AS (
+                SELECT mod_id, count(*) AS n, sum(servers) AS total, max(servers) AS top,
+                       count(*) FILTER (WHERE servers = 1) AS singles
+                FROM mod_hashes WHERE last_seen >= %s GROUP BY mod_id HAVING count(*) > 1
+            )
+            SELECT mod_id, n, total, top,
+                   CASE WHEN top >= 0.7 * total THEN 'one_main'
+                        WHEN n >= 3 AND singles >= 0.8 * n AND top < 0.5 * total THEN 'per_server'
+                        ELSE 'split' END AS pattern
+            FROM m ORDER BY total DESC
+            """, (latest,))
+        rows = cur.fetchall()
+        multi = {"mods": len(rows)}
+        for pat in ("one_main", "per_server", "split"):
+            sel = [r for r in rows if r[4] == pat]
+            multi[pat] = {"mods": len(sel), "servers": sum(r[2] for r in sel)}
+            if examples:
+                multi[pat]["examples"] = [{"mod_id": r[0], "hashes": r[1], "servers": r[2], "top_hash_servers": r[3]}
+                                          for r in sel[:examples]]
+        out["multi_hash"] = multi
+
+        cur.execute(
+            """
+            SELECT count(*) FILTER (WHERE upd), count(*) FILTER (WHERE NOT upd)
+            FROM (SELECT EXISTS (SELECT 1 FROM mod_updates u WHERE u.mod_id = h.mod_id
+                                   AND u.updated_at BETWEEN h.first_seen - interval '48 hours' AND h.first_seen) AS upd
+                  FROM mod_hashes h WHERE h.first_seen > %s + interval '3 hours') x
+            """, (started,))
+        explained, unexplained = cur.fetchone()
+        out["new_hashes"] = {"after_an_update": explained, "without_an_update": unexplained}
+
+        cur.execute(
+            """
+            SELECT count(DISTINCT s.id), count(DISTINCT u.mod_id)
+            FROM servers s CROSS JOIN LATERAL unnest(s.mods_outdated) AS u(mod_id)
+            JOIN mod_current c ON c.mod_id = u.mod_id
+            WHERE c.current_since < %s - interval '48 hours'
+            """, (now,))
+        srv, mods = cur.fetchone()
+        out["flagged_over_2_days"] = {"servers": srv, "mods": mods}
     return out
 
 

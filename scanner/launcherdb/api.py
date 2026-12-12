@@ -575,7 +575,7 @@ def server(request: Request, game: str, server_id: int, key: Key = Depends(requi
                 FROM server_mods sm JOIN mods m ON m.workshop_id = sm.mod_id JOIN servers s ON s.id = sm.server_id
                 WHERE sm.server_id = %s AND sm.date = (SELECT max(date) FROM server_mods WHERE server_id = %s)
                 ORDER BY sm.load_order""", (server_id, server_id))
-            # outdated: the server runs an older version than the Workshop's (players get a mismatch)
+            # outdated: the server runs an older version than the Workshop's (players may not be able to join)
         out["names"] = _rows(g, """SELECT name, first_seen, last_seen FROM server_names WHERE server_id = %s
                                    ORDER BY last_seen DESC LIMIT 10""", (server_id,))
         if key.tier == "owner":

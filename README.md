@@ -147,11 +147,21 @@ version.
 **Outdated mods.** After every DayZ check `mod_current` holds each mod's current version: the hash
 first seen after its latest Workshop update (`after_update`). Servers still on a hash from before
 that update get the mod in `servers.mods_outdated`: a player whose launcher has the Workshop's
-version would get a mismatch. Until a new hash shows up the update is `update_pending` (nothing
+version may not be able to join (DayZ refuses unequal mods on servers that enforce them, and can
+kick for data verification errors; elsewhere they may join with possible issues). Until a new hash shows up the update is `update_pending` (nothing
 flagged); after 24 hours without one it only changed the Workshop page. Mods with no update since
 tracking began are `only` (one hash) or `majority` (several, none known to be newer; nothing
 flagged). Shown as `modsOutdated` in the launcher feed, `outdated` per mod in server detail, and
 counts plus the most outdated mods in the owner report.
+
+Checks on the reading itself (in `LAUNCHERDB_MODHASH` and the owner report): mods with several
+hashes by pattern (`one_main`: most servers on one hash, the rest likely old versions;
+`per_server`: nearly every server its own hash, so flags on that mod are doubtful; `split`), new
+hashes seen with and without a Workshop update in the 48 hours before, and servers flagged for
+over 2 days.
+
+Start-up history imports are spaced per game (DayZ 2 min, Rust 7, 7DTD 12, SCUM 17;
+`STARTUP_IMPORTS_DELAY_MIN`) so a deploy doesn't hit the BattleMetrics rate limit.
 
 **Write churn.** Workshop details are fetched for busy mods every check, but the `mods` row is
 only rewritten when its details change (or once a day for the counts); fetch times live in the

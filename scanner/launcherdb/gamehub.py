@@ -10,8 +10,9 @@ players, maxPlayers, queue, version, perspective, gameTime, battlEye, modded, mo
 modsCheckedAt, modsIncomplete, passwordProtected, region, discord, dlcs, lastPopulated),
 plus LauncherDB's own extras, which GameHub ignores until it uses them: id, trust,
 official, country, modsChangedAt, restartEveryMin, wipeDate, and modsOutdated (only when
-non-empty: mods the server runs in a version older than the Workshop's, so a player with the
-current version gets a mismatch; see mod_versions.py). Server-level extras next to
+non-empty: mods the server runs in a version older than the Workshop's; a player with the
+current version may be refused (servers that enforce equal mods) or kicked for a data mismatch;
+see mod_versions.py). Server-level extras next to
 modNames/modSizes: modUpdated (unix seconds) and modStatus (only for mods that are not
 public on the Workshop: removed, banned, hidden; IDs below that never existed on the
 Workshop are servers' own local mods, which a launcher can't download).
@@ -126,7 +127,7 @@ def server_out(r: dict) -> dict:
         "restartEveryMin": r["restart_every_min"],
         "wipeDate": r["wipe_date"].isoformat() if r["wipe_date"] else None,
     }
-    if r["mods_outdated"]:   # older than the Workshop's version: players would get a mismatch
+    if r["mods_outdated"]:   # older than the Workshop's version: players may not be able to join
         out["modsOutdated"] = [str(m) for m in r["mods_outdated"]]
     dlcs = dlcs_for(out["map"], r["dlcs"])
     if dlcs:
