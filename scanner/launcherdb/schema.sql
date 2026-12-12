@@ -444,6 +444,7 @@ ALTER TABLE server_current ADD COLUMN IF NOT EXISTS dlcs            TEXT[];
 ALTER TABLE server_current ADD COLUMN IF NOT EXISTS mods_checked_at TIMESTAMPTZ;
 ALTER TABLE server_current ADD COLUMN IF NOT EXISTS mods_changed_at TIMESTAMPTZ;
 ALTER TABLE server_current ADD COLUMN IF NOT EXISTS last_populated  TIMESTAMPTZ;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS mods_outdated   BIGINT[];
 
 -- Mod lists the GameHub launcher posts to /v1/servers/mods, kept as sent for review (no
 -- client IP or other details). Old rows are deleted by roll-ups after 30 days.
@@ -465,3 +466,25 @@ CREATE TABLE IF NOT EXISTS mod_hashes (
     servers    INTEGER     NOT NULL,
     PRIMARY KEY (mod_id, hash)
 );
+
+-- When each mod's Workshop details were last fetched. Kept apart from the wide mods row so the
+-- 2-hourly refresh of busy mods doesn't rewrite every row (mods is only rewritten when its
+-- details change, or once a day for the counts).
+CREATE TABLE IF NOT EXISTS mod_fetches (
+    mod_id     BIGINT      PRIMARY KEY,
+    fetched_at TIMESTAMPTZ NOT NULL
+);
+
+-- Each mod's current version (hash) as servers show it, and how sure we are (mod_versions.py).
+CREATE TABLE IF NOT EXISTS mod_current (
+    mod_id        BIGINT      PRIMARY KEY,
+    hash          BIGINT,                 -- NULL while an update is pending
+    basis         TEXT        NOT NULL,   -- after_update, update_pending, only, majority
+    latest_update TIMESTAMPTZ,            -- the mod's latest Workshop update
+    current_since TIMESTAMPTZ,            -- when the current hash was first seen
+    servers       INTEGER     NOT NULL,   -- servers on the current hash in the latest check
+    other_servers INTEGER     NOT NULL,   -- servers on any other hash
+    computed_at   TIMESTAMPTZ NOT NULL
+);
+-- Mods a server runs in a version older than the Workshop's (load order), as of its last A2S read.
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS mods_outdated BIGINT[];

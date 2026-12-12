@@ -9,7 +9,9 @@ Each server carries the fields GameHub reads (address "ip:gamePort", queryPort, 
 players, maxPlayers, queue, version, perspective, gameTime, battlEye, modded, modIds,
 modsCheckedAt, modsIncomplete, passwordProtected, region, discord, dlcs, lastPopulated),
 plus LauncherDB's own extras, which GameHub ignores until it uses them: id, trust,
-official, country, modsChangedAt, restartEveryMin, wipeDate. Server-level extras next to
+official, country, modsChangedAt, restartEveryMin, wipeDate, and modsOutdated (only when
+non-empty: mods the server runs in a version older than the Workshop's, so a player with the
+current version gets a mismatch; see mod_versions.py). Server-level extras next to
 modNames/modSizes: modUpdated (unix seconds) and modStatus (only for mods that are not
 public on the Workshop: removed, banned, hidden; IDs below that never existed on the
 Workshop are servers' own local mods, which a launcher can't download).
@@ -80,7 +82,7 @@ SERVERS_SQL = """
 SELECT server_id, host(ip) AS ip, game_port, query_port, name, map_raw, map, players, max_players,
        queue, version, perspective, game_time, battleye, modded, mod_ids, mods_checked_at,
        mods_changed_at, password, country, discord, dlcs, last_populated, trust_score, official,
-       rtt_ms, restart_every_min, wipe_date
+       rtt_ms, restart_every_min, wipe_date, mods_outdated
 FROM server_current
 WHERE trust_score IS NULL OR trust_score >= %(min_trust)s
 ORDER BY players DESC NULLS LAST, server_id
@@ -124,6 +126,8 @@ def server_out(r: dict) -> dict:
         "restartEveryMin": r["restart_every_min"],
         "wipeDate": r["wipe_date"].isoformat() if r["wipe_date"] else None,
     }
+    if r["mods_outdated"]:   # older than the Workshop's version: players would get a mismatch
+        out["modsOutdated"] = [str(m) for m in r["mods_outdated"]]
     dlcs = dlcs_for(out["map"], r["dlcs"])
     if dlcs:
         out["dlcs"] = dlcs

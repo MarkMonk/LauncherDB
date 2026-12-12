@@ -1064,3 +1064,100 @@ def test_mod_hash_tracking_detects_version_hashes(conn, monkeypatch):
     later = t0 + dt.timedelta(hours=20)   # mod 2 settles without a new hash: half and half -> unclear
     rep = mod_versions.report(conn, now=later)
     assert rep["updates_settled"] == 2 and rep["no_new_hash_after_update"] == 1 and rep["verdict"] == "unclear"
+
+
+def test_unchanged_mod_data_is_not_rewritten(conn):
+    from launcherdb import db, steam
+    item = steam.WorkshopItem(1559212036, "public", title="CF", tags=["Mod"], file_size=500, updated_at=1765000000,
+                              subscribers=10, requires=[1564026768])
+    db.save_workshop_items(conn, [item])
+    t0 = dt.datetime(2026, 12, 12, 10, 37, tzinfo=dt.timezone.utc)
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       VALUES ('dayz', '10.2.0.1', 27016, now(), now()) RETURNING id""")
+        sid = cur.fetchone()[0]
+        db.record_mods(cur, sid, t0, [(1559212036, "CF"), (1564026768, "COT")], "a2s", [1, 2], [])
+    conn.commit()
+
+    def versions():
+        with conn.cursor() as cur:
+            cur.execute("SELECT xmin::text FROM mods ORDER BY workshop_id")
+            m = cur.fetchall()
+            cur.execute("SELECT xmin::text FROM server_mods ORDER BY mod_id")
+            sm = cur.fetchall()
+            cur.execute("SELECT xmin::text FROM mod_dependencies")
+            dep = cur.fetchall()
+            cur.execute("SELECT xmin::text FROM mod_daily")
+            return m, sm, dep, cur.fetchall()
+
+    before = versions()
+    db.save_workshop_items(conn, [item])                       # same details, fetched again
+    with conn.cursor() as cur:                                 # same list, read again
+        db.record_mods(cur, sid, t0 + dt.timedelta(hours=2), [(1559212036, "CF"), (1564026768, "COT")], "a2s", [1, 2], [])
+    conn.commit()
+    assert versions() == before
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM mod_fetches")
+        assert cur.fetchone()[0] == 1
+        assert db.busy_mods_needing_details(conn, 1.75) == []   # just fetched
+
+    item.file_size = 600                                       # a real change is written
+    db.save_workshop_items(conn, [item])
+    with conn.cursor() as cur:                                 # and a changed list replaces today's rows
+        db.record_mods(cur, sid, t0 + dt.timedelta(hours=4), [(1564026768, "COT"), (1559212036, "CF")], "a2s", [2, 1], [])
+        cur.execute("SELECT file_size FROM mods WHERE workshop_id = 1559212036")
+        assert cur.fetchone()[0] == 600
+        cur.execute("SELECT mod_id FROM server_mods WHERE server_id = %s ORDER BY load_order", (sid,))
+        assert [r[0] for r in cur.fetchall()] == [1564026768, 1559212036]
+
+
+def test_outdated_mods_after_a_workshop_update(conn):
+    from launcherdb import db, mod_versions
+    t0 = dt.datetime(2026, 12, 12, 10, 37, tzinfo=dt.timezone.utc)
+    h = dt.timedelta(hours=1)
+
+    def check(at, lists):
+        with conn.cursor() as cur:
+            for sid, hashes in lists.items():
+                db.record_mods(cur, sid, at, [(1, "A"), (2, "B")], "a2s", hashes, [])
+        conn.commit()
+        mod_versions.record(conn, at, now=at)
+        return mod_versions.refresh_current(conn, at, now=at)
+
+    def state():
+        with conn.cursor() as cur:
+            cur.execute("SELECT mod_id, basis, hash FROM mod_current ORDER BY mod_id")
+            cur_rows = cur.fetchall()
+            cur.execute("SELECT id, mods_outdated FROM servers ORDER BY id")
+            return cur_rows, dict(cur.fetchall())
+
+    with conn.cursor() as cur:
+        sids = []
+        for i in range(3):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                           VALUES ('dayz', %s, 27016, now(), now()) RETURNING id""", (f"10.3.0.{i}",))
+            sids.append(cur.fetchone()[0])
+    conn.commit()
+    assert check(t0, {s: [11, 22] for s in sids}) == (0, 0)
+    assert state()[0] == [(1, "only", 11), (2, "only", 22)]
+
+    with conn.cursor() as cur:   # mod 1 updates at +1h, mod 2 at +3h
+        cur.execute("INSERT INTO mods (workshop_id) VALUES (1), (2) ON CONFLICT DO NOTHING")
+        cur.execute("INSERT INTO mod_updates (mod_id, updated_at) VALUES (1, %s), (2, %s)", (t0 + h, t0 + 3 * h))
+    conn.commit()
+    # +4h: server 0 restarted with mod 1's new version; mod 2's update not picked up anywhere yet
+    assert check(t0 + 4 * h, {sids[0]: [111, 22], sids[1]: [11, 22], sids[2]: [11, 22]}) == (2, 2)
+    mods, servers = state()
+    assert mods == [(1, "after_update", 111), (2, "update_pending", None)]
+    assert servers == {sids[0]: None, sids[1]: [1], sids[2]: [1]}
+
+    # +6h: server 1 restarts too and its flag clears; server 2 stays outdated
+    check(t0 + 6 * h, {sids[0]: [111, 22], sids[1]: [111, 22], sids[2]: [11, 22]})
+    assert state()[1] == {sids[0]: None, sids[1]: None, sids[2]: [1]}
+
+    # +30h: mod 2 never got a new hash, so its update only changed the Workshop page
+    check(t0 + 30 * h, {sids[0]: [111, 22], sids[1]: [111, 22], sids[2]: [11, 22]})
+    assert state()[0] == [(1, "after_update", 111), (2, "only", 22)]
+    rep = mod_versions.report(conn, now=t0 + 30 * h, examples=5)
+    assert rep["servers_with_outdated_mods"] == 1 and rep["most_outdated"][0]["mod_id"] == 1
+    assert rep["current_versions"]["after_update"]["mods"] == 1

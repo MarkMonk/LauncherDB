@@ -570,10 +570,12 @@ def server(request: Request, game: str, server_id: int, key: Key = Depends(requi
         if config.GAMES[g]["schema"] == "public":    # DayZ: the mod list, in load order
             out["mod_list"] = _rows(g, """
                 SELECT m.workshop_id AS id, coalesce(m.title, m.name_on_servers) AS title, sm.load_order,
-                       m.file_size, m.updated_at
-                FROM server_mods sm JOIN mods m ON m.workshop_id = sm.mod_id
+                       m.file_size, m.updated_at, m.status,
+                       sm.mod_id = ANY(coalesce(s.mods_outdated, '{}')) AS outdated
+                FROM server_mods sm JOIN mods m ON m.workshop_id = sm.mod_id JOIN servers s ON s.id = sm.server_id
                 WHERE sm.server_id = %s AND sm.date = (SELECT max(date) FROM server_mods WHERE server_id = %s)
                 ORDER BY sm.load_order""", (server_id, server_id))
+            # outdated: the server runs an older version than the Workshop's (players get a mismatch)
         out["names"] = _rows(g, """SELECT name, first_seen, last_seen FROM server_names WHERE server_id = %s
                                    ORDER BY last_seen DESC LIMIT 10""", (server_id,))
         if key.tier == "owner":

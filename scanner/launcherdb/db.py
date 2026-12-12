@@ -203,22 +203,26 @@ def record_mods(cur, server_id: int, now: dt.datetime | dt.date, mods: list[tupl
         cur.execute(
             """
             INSERT INTO mods (workshop_id, name_on_servers) VALUES (%s, %s)
-            ON CONFLICT (workshop_id) DO UPDATE
-              SET name_on_servers = COALESCE(NULLIF(EXCLUDED.name_on_servers, ''), mods.name_on_servers)
+            ON CONFLICT (workshop_id) DO UPDATE SET name_on_servers = EXCLUDED.name_on_servers
+              WHERE EXCLUDED.name_on_servers <> '' AND mods.name_on_servers IS DISTINCT FROM EXCLUDED.name_on_servers
             """,
             (wid, name),
         )
-    cur.execute("DELETE FROM server_mods WHERE server_id = %s AND date = %s", (server_id, date))
-    seen: set[int] = set()
+    rows, seen = [], set()
     for order, wid in enumerate(ids):
-        if wid in seen:
-            continue
-        seen.add(wid)
-        cur.execute(
-            """INSERT INTO server_mods (server_id, mod_id, date, load_order, source, hash)
-               VALUES (%s, %s, %s, %s, %s, %s)""",
-            (server_id, wid, date, order, source, hashes[order] if hashes and order < len(hashes) else None),
-        )
+        if wid not in seen:
+            seen.add(wid)
+            rows.append((wid, order, source, hashes[order] if hashes and order < len(hashes) else None))
+    cur.execute("SELECT mod_id, load_order, source, hash FROM server_mods WHERE server_id = %s AND date = %s "
+                "ORDER BY load_order", (server_id, date))
+    if [tuple(r) for r in cur.fetchall()] != rows:   # today's rows only rewritten when the list changed
+        cur.execute("DELETE FROM server_mods WHERE server_id = %s AND date = %s", (server_id, date))
+        for wid, order, src, h in rows:
+            cur.execute(
+                """INSERT INTO server_mods (server_id, mod_id, date, load_order, source, hash)
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                (server_id, wid, date, order, src, h),
+            )
     cur.execute(
         """
         UPDATE servers SET
@@ -252,9 +256,9 @@ def mods_needing_details(conn: psycopg.Connection) -> list[int]:
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT workshop_id FROM mods
-            WHERE details_fetched_at IS NULL
-               OR details_fetched_at < now() - make_interval(hours => %s)
+            SELECT m.workshop_id FROM mods m LEFT JOIN mod_fetches f ON f.mod_id = m.workshop_id
+            WHERE coalesce(f.fetched_at, m.details_fetched_at) IS NULL
+               OR coalesce(f.fetched_at, m.details_fetched_at) < now() - make_interval(hours => %s)
             """,
             (config.WORKSHOP_REFRESH_HOURS,),
         )
@@ -267,10 +271,11 @@ def busy_mods_needing_details(conn: psycopg.Connection, hours: float) -> list[in
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT m.workshop_id FROM mods m
+            SELECT m.workshop_id FROM mods m LEFT JOIN mod_fetches f ON f.mod_id = m.workshop_id
             WHERE m.workshop_id IN (SELECT DISTINCT unnest(mod_ids) FROM servers
                                     WHERE last_populated > now() - interval '24 hours')
-              AND (m.details_fetched_at IS NULL OR m.details_fetched_at < now() - make_interval(secs => %s))
+              AND (coalesce(f.fetched_at, m.details_fetched_at) IS NULL
+                   OR coalesce(f.fetched_at, m.details_fetched_at) < now() - make_interval(secs => %s))
             """,
             (hours * 3600,),
         )
@@ -306,12 +311,24 @@ def save_workshop_items(conn: psycopg.Connection, items) -> None:
                     preview_url = COALESCE(EXCLUDED.preview_url, mods.preview_url),
                     short_description = COALESCE(EXCLUDED.short_description, mods.short_description),
                     details_fetched_at = now()
+                WHERE mods.details_fetched_at IS NULL
+                   OR mods.details_fetched_at < now() - make_interval(hours => %s)
+                   OR (mods.title, mods.author_steam_id, mods.tags, mods.file_size, mods.created_at,
+                       mods.updated_at, mods.status, mods.preview_url, mods.short_description)
+                      IS DISTINCT FROM
+                      (COALESCE(EXCLUDED.title, mods.title), COALESCE(EXCLUDED.author_steam_id, mods.author_steam_id),
+                       COALESCE(EXCLUDED.tags, mods.tags), COALESCE(EXCLUDED.file_size, mods.file_size),
+                       COALESCE(EXCLUDED.created_at, mods.created_at), COALESCE(EXCLUDED.updated_at, mods.updated_at),
+                       EXCLUDED.status, COALESCE(EXCLUDED.preview_url, mods.preview_url),
+                       COALESCE(EXCLUDED.short_description, mods.short_description))
                 """,
                 (it.workshop_id, it.title, it.author_steam_id, it.tags, it.file_size,
                  ts(it.created_at), ts(it.updated_at), it.subscribers, it.lifetime_subscribers,
                  it.favourites, it.views, it.status, getattr(it, "preview_url", None),
-                 getattr(it, "short_description", None)),
+                 getattr(it, "short_description", None), config.WORKSHOP_REFRESH_HOURS),
             )
+            cur.execute("""INSERT INTO mod_fetches (mod_id, fetched_at) VALUES (%s, now())
+                           ON CONFLICT (mod_id) DO UPDATE SET fetched_at = now()""", (it.workshop_id,))
             cur.execute(
                 """
                 INSERT INTO mod_daily (mod_id, date, subscribers, lifetime_subscribers, favourites, views)
@@ -321,6 +338,11 @@ def save_workshop_items(conn: psycopg.Connection, items) -> None:
                     lifetime_subscribers = COALESCE(EXCLUDED.lifetime_subscribers, mod_daily.lifetime_subscribers),
                     favourites = COALESCE(EXCLUDED.favourites, mod_daily.favourites),
                     views = COALESCE(EXCLUDED.views, mod_daily.views)
+                WHERE (mod_daily.subscribers, mod_daily.lifetime_subscribers, mod_daily.favourites, mod_daily.views)
+                      IS DISTINCT FROM
+                      (COALESCE(EXCLUDED.subscribers, mod_daily.subscribers),
+                       COALESCE(EXCLUDED.lifetime_subscribers, mod_daily.lifetime_subscribers),
+                       COALESCE(EXCLUDED.favourites, mod_daily.favourites), COALESCE(EXCLUDED.views, mod_daily.views))
                 """,
                 (it.workshop_id, today, it.subscribers, it.lifetime_subscribers, it.favourites, it.views),
             )
@@ -331,6 +353,9 @@ def save_workshop_items(conn: psycopg.Connection, items) -> None:
                     (it.workshop_id, ts(it.updated_at), it.file_size),
                 )
             if it.requires is not None:
+                cur.execute("SELECT requires_mod_id FROM mod_dependencies WHERE mod_id = %s", (it.workshop_id,))
+                if {r[0] for r in cur.fetchall()} == set(it.requires):
+                    continue
                 cur.execute("DELETE FROM mod_dependencies WHERE mod_id = %s", (it.workshop_id,))
                 for req in it.requires:
                     cur.execute(

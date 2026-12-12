@@ -141,6 +141,22 @@ update at their next restart). After 20 settled updates the verdict is `tracks_v
 got a new hash: the hash tells which version a server runs, so outdated servers can be flagged),
 `fixed` (≤ 20 %) or `unclear`. Logged as `LAUNCHERDB_MODHASH` after each check; full report with
 examples at `GET /v1/dayz/admin/mod-hashes` (owner).
+Result (12 Dec 2026): 715 of 754 updates (95 %) brought a new hash, so the hash follows the
+version.
+
+**Outdated mods.** After every DayZ check `mod_current` holds each mod's current version: the hash
+first seen after its latest Workshop update (`after_update`). Servers still on a hash from before
+that update get the mod in `servers.mods_outdated`: a player whose launcher has the Workshop's
+version would get a mismatch. Until a new hash shows up the update is `update_pending` (nothing
+flagged); after 24 hours without one it only changed the Workshop page. Mods with no update since
+tracking began are `only` (one hash) or `majority` (several, none known to be newer; nothing
+flagged). Shown as `modsOutdated` in the launcher feed, `outdated` per mod in server detail, and
+counts plus the most outdated mods in the owner report.
+
+**Write churn.** Workshop details are fetched for busy mods every check, but the `mods` row is
+only rewritten when its details change (or once a day for the counts); fetch times live in the
+narrow `mod_fetches` table. Daily counts, dependencies, mod names and each server's daily mod rows
+are likewise only written when they change.
 
 ### Hosting providers
 

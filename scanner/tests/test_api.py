@@ -179,7 +179,8 @@ def test_gamehub_feed_shape_and_reports(client):
     c = psycopg.connect(URL)
     with c.cursor() as cur:   # give the busy server a current mod list, DLC and Discord
         cur.execute("""UPDATE servers SET mod_ids = '{1559212036,1564026768}', dlcs = '{livonia}',
-                              mods_checked_at = now(), last_populated = now(), discord = 'discord.gg/busy'
+                              mods_checked_at = now(), last_populated = now(), discord = 'discord.gg/busy',
+                              mods_outdated = '{1564026768}'
                        WHERE current_name LIKE 'Busy%%'""")
         cur.execute("UPDATE mods SET title = 'CF', file_size = 538560, updated_at = now(), status = 'public' "
                     "WHERE workshop_id = 1559212036")
@@ -203,6 +204,8 @@ def test_gamehub_feed_shape_and_reports(client):
     assert isinstance(busy["modsCheckedAt"], int) and isinstance(busy["lastPopulated"], int)
     assert doc["modNames"]["1559212036"] == "CF" and doc["modSizes"]["1559212036"] == 538560
     assert doc["modStatus"] == {"1564026768": "removed"}
+    assert busy["modsOutdated"] == ["1564026768"]
+    assert not any("modsOutdated" in s for s in doc["servers"] if not s["name"].startswith("Busy"))
     assert not any(s["name"].startswith("Quiet") for s in doc["servers"])     # trust 40 < 50: left out
     etag = r.headers["etag"]
     assert client.get("/v1/servers", headers={"If-None-Match": etag}).status_code == 304

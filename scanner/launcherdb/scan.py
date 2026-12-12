@@ -193,14 +193,14 @@ def after_check(conn, checked_at: dt.datetime) -> None:
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Check totals failed")
+    if config.IS_DAYZ:   # mod versions: hashes, current versions, outdated mods (mod_versions.py)
+        mod_versions.record_and_log(conn, checked_at)
     try:
         n = current.refresh(conn, checked_at)
         log.info("Current state rebuilt for the API: %d servers", n)
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Current state refresh failed")
-    if config.IS_DAYZ:   # does a mod's hash change with its Workshop version? (mod_versions.py)
-        mod_versions.record_and_log(conn, checked_at)
 
 
 def analyse(conn) -> None:
