@@ -141,16 +141,25 @@ def candidates(conn) -> dict[tuple[str, int], tuple[int, int]]:
 
 
 async def match(bm: _Client, wanted: dict) -> dict[int, dict]:
-    """server_id -> BattleMetrics server attributes (plus id), from the DayZ list by players."""
+    """server_id -> BattleMetrics server attributes (plus id), from the game's list by players.
+
+    A page that keeps failing (BattleMetrics sometimes errors on later pages of the list) ends
+    the list there: the matches so far are kept, and search_unmatched looks up the rest."""
     found: dict[int, dict] = {}
-    data = await bm.get("/servers", {"filter[game]": config.BM_GAME, "page[size]": "100", "sort": "-players"})
+    url, params = "/servers", {"filter[game]": config.BM_GAME, "page[size]": "100", "sort": "-players"}
     for page in range(config.BM_LIST_PAGES):
+        try:
+            data = await bm.get(url, params)
+        except RuntimeError as e:
+            log.warning("BattleMetrics list stopped at page %d (%s); keeping %d matches, searching the rest",
+                        page + 1, e, len(found))
+            break
         rows = data.get("data") or []
         _take(rows, wanted, found)
         nxt = (data.get("links") or {}).get("next")
         if not rows or not nxt or all((r.get("attributes") or {}).get("players", 0) == 0 for r in rows):
             break
-        data = await bm.get(nxt)
+        url, params = nxt, None
     return found
 
 

@@ -1219,3 +1219,21 @@ def test_same_server_hash_changes_with_and_without_updates(conn):
     assert same["changed_after_update"] == 1 and same["changed_without_update"] == 2
     assert same["without_update_to_known_hash"] == 1 and same["without_update_to_new_hash"] == 1
     assert [e["mod_id"] for e in same["examples"]] == [2]
+
+
+@pytest.mark.asyncio
+async def test_bm_list_keeps_matches_when_a_later_page_fails():
+    from launcherdb import battlemetrics
+
+    class FakeBM:
+        calls = 0
+
+        async def get(self, url, params=None):
+            FakeBM.calls += 1
+            if FakeBM.calls == 1:
+                return {"data": [{"id": "77", "attributes": {"ip": "1.2.3.4", "portQuery": 27016, "players": 40}}],
+                        "links": {"next": "https://api.battlemetrics.com/servers?page%5Bkey%5D=2"}}
+            raise RuntimeError(f"BattleMetrics kept failing for {url}")
+
+    found = await battlemetrics.match(FakeBM(), {("1.2.3.4", 27016): (5, 40, 2302)})
+    assert list(found) == [5] and found[5]["id"] == "77" and FakeBM.calls == 2
