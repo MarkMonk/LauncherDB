@@ -13,7 +13,6 @@ the rest of the run. The registry for each IP comes from IANA's bootstrap file.
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import ipaddress
 import logging
 import re

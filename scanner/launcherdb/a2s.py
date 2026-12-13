@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import re
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 SINGLE = b"\xff\xff\xff\xff"
 SPLIT = b"\xfe\xff\xff\xff"

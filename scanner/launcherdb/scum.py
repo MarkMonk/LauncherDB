@@ -98,11 +98,11 @@ def log_fields(results, log=None) -> None:
     import logging
     log = log or logging.getLogger(__name__)
     rows = [(r.info.name, r.info.players, r.info.max_players, r.settings or {}) for r in results if r.info]
-    for field in ("server_class", "playstyle", "flags", "record"):
+    for key in ("server_class", "playstyle", "flags", "record"):
         for official in (True, False):
-            c = Counter(st.get(field) for n, p, m, st in rows if is_official(n) == official)
+            c = Counter(st.get(key) for n, p, m, st in rows if is_official(n) == official)
             if c:
-                log.info("SCUM %s (%s): %s", field, "official" if official else "community",
+                log.info("SCUM %s (%s): %s", key, "official" if official else "community",
                          dict(c.most_common(8)))
     busiest = sorted(rows, key=lambda x: -x[1])
     for n, p, m, st in busiest[:5] + busiest[len(busiest) // 2:len(busiest) // 2 + 3]:

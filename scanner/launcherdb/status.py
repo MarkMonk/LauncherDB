@@ -287,7 +287,7 @@ def _history(cur) -> dict:
         FROM player_checks WHERE checked_at = (SELECT t FROM t) AND list_count >= 3
           AND list_verdict IS DISTINCT FROM 'fake'
     """)[0]
-    h["reply_times"] = _rows(cur, f"""
+    h["reply_times"] = _rows(cur, """
         WITH t AS (SELECT max(checked_at) AS t FROM player_checks WHERE rtt_ms IS NOT NULL)
         SELECT coalesce(i.country, '??') AS country, count(*) AS servers,
                percentile_cont(0.5) WITHIN GROUP (ORDER BY c.rtt_ms) AS median_ms,

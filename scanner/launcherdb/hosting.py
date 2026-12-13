@@ -11,7 +11,6 @@ data is CC BY-SA 4.0: any public page that shows it must credit IPinfo.
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import logging
 import re
 import socket
