@@ -469,6 +469,60 @@ async def launcher_mod_report(request: Request):
     return {"accepted": True}
 
 
+# ---------------------------------------------------------------- public stats (websites)
+
+STATS_SQL = """
+SELECT count(*) AS servers, count(*) FILTER (WHERE players > 0) AS servers_with_players,
+       coalesce(sum(players), 0) AS players
+FROM server_current WHERE trust_score IS NULL OR trust_score >= %(min_trust)s
+"""
+PEAK_SQL = """
+SELECT coalesce(max(p), 0) AS peak FROM (
+    SELECT checked_at, sum(players) AS p FROM check_totals
+    WHERE dim = 'all' AND checked_at > now() - interval '24 hours' GROUP BY checked_at) x
+"""
+MODS_IN_USE_SQL = """
+SELECT count(DISTINCT m) AS n FROM server_current, unnest(mod_ids) AS m
+WHERE players > 0 AND (trust_score IS NULL OR trust_score >= %(min_trust)s)
+"""
+_stats: dict[str, Any] = {"at": 0.0, "body": b"", "etag": ""}
+_stats_lock = threading.Lock()
+
+
+def _game_stats(game: str) -> dict | None:
+    try:
+        row = _one(game, STATS_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
+        peak = _one(game, PEAK_SQL)
+        out = {"servers": row["servers"], "serversWithPlayers": row["servers_with_players"],
+               "players": row["players"], "peakPlayers24h": max(peak["peak"], row["players"])}
+        if game == "dayz":
+            out["modsInUse"] = _one(game, MODS_IN_USE_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})["n"]
+        return out
+    except Exception:   # a game without data yet (or a hiccup) leaves the others standing
+        log.exception("Public stats for %s failed", game)
+        return None
+
+
+@app.get("/v1/stats", tags=["general"], summary="Headline numbers per game (public, for websites)")
+def public_stats(request: Request):
+    """No key needed. Per game: servers in the list (the same ones as the launcher feed), servers
+    with players, players now (honest counts), the 24-hour peak, and for DayZ the number of
+    different mods on servers with players. Updated once a minute; a few hundred bytes."""
+    with _stats_lock:
+        if time.monotonic() - _stats["at"] >= FEED_SECONDS or not _stats["body"]:
+            doc = {"generatedAt": int(time.time() * 1000),
+                   "games": {g: v for g in config.GAMES if (v := _game_stats(g)) is not None},
+                   "source": "LauncherDB"}
+            body = json.dumps(doc, separators=(",", ":")).encode()
+            _stats.update(at=time.monotonic(), body=body,
+                          etag='"' + hashlib.sha1(body).hexdigest()[:20] + '"')
+        body, etag = _stats["body"], _stats["etag"]
+    headers = {"ETag": etag, "Cache-Control": f"public, max-age={FEED_SECONDS}, s-maxage={FEED_SECONDS}"}
+    if _etag_matches(request, etag):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @app.get("/v1/games", tags=["general"])
 def games(request: Request, key: Key = Depends(require_key)):
     def build():

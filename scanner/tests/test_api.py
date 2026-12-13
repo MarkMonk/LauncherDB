@@ -232,3 +232,18 @@ def test_regions():
     assert gamehub.region("DE", 30) == "eu" and gamehub.region(None, None) == "eu"
     assert gamehub.region("US", 90) == "us-east" and gamehub.region("US", 160) == "us-west"
     assert [gamehub.region(c, 50) for c in ("RU", "AU", "BR", "ZA", "JP")] == ["ru", "oce", "sa", "af", "asia"]
+
+
+def test_public_stats_match_the_feed(client):
+    from launcherdb import api
+    api._feed["at"] = 0
+    api._stats["at"] = 0
+    feed = client.get("/v1/servers").json()["servers"]
+    r = client.get("/v1/stats")                         # no key needed
+    assert r.status_code == 200 and "public" in r.headers["cache-control"]
+    dayz = r.json()["games"]["dayz"]
+    assert dayz["servers"] == len(feed)                  # the same servers as the launcher feed
+    assert dayz["players"] == sum(s["players"] for s in feed)
+    assert dayz["serversWithPlayers"] == sum(1 for s in feed if s["players"] > 0)
+    assert dayz["peakPlayers24h"] >= dayz["players"] and isinstance(dayz["modsInUse"], int)
+    assert client.get("/v1/stats", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
