@@ -16,17 +16,24 @@ import logging
 
 log = logging.getLogger(__name__)
 
+PER_SERVER_CAP = 10000   # players or queue one server can count for; above that it is garbage
+
 _SQL = """
 WITH b AS (
     SELECT CASE WHEN s.is_official THEN 'official' WHEN s.is_official IS FALSE THEN 'community'
                 ELSE 'unknown' END AS kind,
            coalesce(s.map_name, 'unknown') AS map,
            coalesce(i.country, '??') AS country,
-           c.online, c.a2s_players, c.steam_players, c.queue, c.rtt_ms,
-           CASE WHEN c.list_verdict = 'confirmed' THEN c.a2s_players
-                ELSE LEAST(coalesce(c.a2s_players, c.steam_players),
-                           coalesce(c.steam_players, c.a2s_players)) END AS players
+           c.online, x.a2s_players, x.steam_players, x.queue, x.rtt_ms,
+           CASE WHEN c.list_verdict = 'confirmed' THEN x.a2s_players
+                ELSE LEAST(coalesce(x.a2s_players, x.steam_players),
+                           coalesce(x.steam_players, x.a2s_players)) END AS players
     FROM player_checks c
+    -- one server's absurd self-reported count (seen: a sum past 2^31) must not break the totals
+    CROSS JOIN LATERAL (SELECT LEAST(c.a2s_players, %(cap)s) AS a2s_players,
+                               LEAST(c.steam_players, %(cap)s) AS steam_players,
+                               LEAST(c.queue, %(cap)s) AS queue,
+                               LEAST(c.rtt_ms, 30000) AS rtt_ms) x
     JOIN servers s ON s.id = c.server_id
     LEFT JOIN ip_info i ON i.ip = s.ip
     WHERE c.checked_at = %(t)s AND s.excluded IS NULL
@@ -48,7 +55,7 @@ ON CONFLICT (checked_at, kind, dim, value) DO UPDATE SET
 
 def record(conn, checked_at: dt.datetime) -> int:
     with conn.cursor() as cur:
-        cur.execute(_SQL, {"t": checked_at})
+        cur.execute(_SQL, {"t": checked_at, "cap": PER_SERVER_CAP})
         n = cur.rowcount
     conn.commit()
     return n

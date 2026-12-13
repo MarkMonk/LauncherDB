@@ -1237,3 +1237,22 @@ async def test_bm_list_keeps_matches_when_a_later_page_fails():
 
     found = await battlemetrics.match(FakeBM(), {("1.2.3.4", 27016): (5, 40, 2302)})
     assert list(found) == [5] and found[5]["id"] == "77" and FakeBM.calls == 2
+
+
+def test_check_totals_survive_absurd_self_reported_counts(conn):
+    from launcherdb import totals
+    t = dt.datetime(2026, 12, 13, 12, 37, tzinfo=dt.timezone.utc)
+    with conn.cursor() as cur:
+        for i in range(2):   # two servers each claiming ~2 billion players and a huge queue
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, is_official)
+                           VALUES ('dayz', %s, 27016, now(), now(), false) RETURNING id""", (f"10.6.0.{i}",))
+            sid = cur.fetchone()[0]
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players,
+                           online, queue, rtt_ms, list_verdict)
+                           VALUES (%s, %s, 2000000000, 2000000000, 60, true, 2000000000, 40, 'confirmed')""",
+                        (sid, t))
+    conn.commit()
+    assert totals.record(conn, t) == 3
+    with conn.cursor() as cur:
+        cur.execute("SELECT players, claimed_players, queued FROM check_totals WHERE dim = 'all'")
+        assert cur.fetchone() == (2 * totals.PER_SERVER_CAP,) * 3
