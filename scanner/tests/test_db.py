@@ -1351,8 +1351,10 @@ def test_mod_report_networks_and_brands():
         (6, "6.6.6.6", "Lonely", None, common + [400], 0.0),
         (7, "6.6.6.6", "Neighbour", None, common + [400], 0.0),                 # same IP + same mods
     ] + [(10 + i, f"9.9.9.{i}", f"Filler{i}", None, common, 0.0) for i in range(10)]
-    net = mr.networks(servers)
+    joins = []
+    net = mr.networks(servers, joins)
     assert net[1] == net[2] != net[3]
+    assert sorted(h for *_, h in joins) == ["brand", "discord", "same IP"]
     assert net[4] == net[5] and net[6] == net[7] and net[6] != net[1]
 
 
@@ -1420,5 +1422,10 @@ def test_mod_report(conn):
     assert all(r["expected_busy"] >= 3 for r in s["lowest_lift"])
     assert all(r["busy_networks"] >= 3 for r in s["highest_lift"])
     assert "on_servers" not in w["by_last_update"][0]
+    big = s["biggest_networks"][0]
+    assert big["servers"] == 1 and big["examples"] and big["joined_by"] == {}
+    import json as _json
+    short = mod_report.summary(rep)
+    assert len(_json.dumps(short)) < 4000 and short["networks"]["networks"] == 40
     moves = s["adds_and_drops"]
     assert moves["gaining"][0] == {"mod_id": 5, "title": "Busy mod", "added": 10, "dropped": 0}

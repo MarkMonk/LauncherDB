@@ -21,8 +21,10 @@ Two halves:
    expected, so a zero means something.
    Adds and drops: networks whose servers added or dropped each mod over the last 7 days.
 
-Runs once a day after a DayZ check (scan.after_check). Logged as LAUNCHERDB_MODREPORT and kept in
-meta 'mod_report'; owners read it at GET /v1/dayz/admin/mod-report.
+Runs once a day after a DayZ check (scan.after_check). A short summary is logged as
+LAUNCHERDB_MODREPORT; the full report is kept in meta 'mod_report' and owners read it at
+GET /v1/dayz/admin/mod-report. The biggest networks come with how they were joined and example
+names, so the grouping can be checked by eye.
 """
 from __future__ import annotations
 
@@ -49,7 +51,7 @@ COMMON_SHARE = 0.2         # mods on more than this share of servers are ignored
 SAME_MODS = 0.6            # Jaccard overlap of less common mods that joins two servers into a network
 MAX_GROUP = 400            # brand / IP groups bigger than this are not paired (too generic)
 TOP = 12
-VERSION = 2                # a new version runs at the next check instead of waiting a day
+VERSION = 3                # a new version runs at the next check instead of waiting a day
 CAP = 10000
 
 STOPWORDS = set("""
@@ -116,12 +118,19 @@ WHERE s.excluded IS NULL AND s.main_server_id IS NULL AND s.override IS DISTINCT
 """
 
 
-def networks(servers: list[tuple]) -> dict[int, int]:
-    """server id -> network id (the lowest server id in it). servers: (id, ip, name, discord, mod_ids, ...)."""
+def networks(servers: list[tuple], joins: list | None = None) -> dict[int, int]:
+    """server id -> network id (the lowest server id in it). servers: (id, ip, name, discord, mod_ids, ...).
+    joins, if given, gets (server_a, server_b, how) for every join that merged two groups."""
     use = Counter(m for s in servers for m in set(s[4] or []))
     limit = COMMON_SHARE * max(len(servers), 1)
     rare = {s[0]: frozenset(m for m in (s[4] or []) if use[m] <= limit) for s in servers}
     u = _Union([s[0] for s in servers])
+
+    def join(a, b, how):
+        if u.find(a) != u.find(b):
+            u.join(a, b)
+            if joins is not None:
+                joins.append((a, b, how))
     by_discord, by_ip, by_brand = defaultdict(list), defaultdict(list), defaultdict(list)
     for sid, ip, name, discord, *_ in servers:
         code = code_of(discord) if discord else None
@@ -133,15 +142,15 @@ def networks(servers: list[tuple]) -> dict[int, int]:
             by_brand[b].append(sid)
     for ids in by_discord.values():
         for other in ids[1:]:
-            u.join(ids[0], other)
-    for groups in (by_ip, by_brand):
+            join(ids[0], other, "discord")
+    for how, groups in (("same IP", by_ip), ("brand", by_brand)):
         for ids in groups.values():
             if len(ids) < 2 or len(ids) > MAX_GROUP:
                 continue
             for i, a in enumerate(ids):
                 for b in ids[i + 1:]:
                     if u.find(a) != u.find(b) and _jaccard(rare[a], rare[b]) >= SAME_MODS:
-                        u.join(a, b)
+                        join(a, b, how)
     return {s[0]: u.find(s[0]) for s in servers}
 
 
@@ -155,10 +164,34 @@ def _bucket_stats(groups: dict[str, list[float]], order: list[str]) -> list[dict
             for label in order if groups.get(label)]
 
 
+def _biggest(servers, net_of, joins, best, net_region, n: int = 5) -> list[dict]:
+    """The n biggest networks, with how their servers were joined and example names, to check the
+    grouping by eye."""
+    members = defaultdict(list)
+    for sid, ip, name, discord, _m, avg, *_ in servers:
+        members[net_of[sid]].append((avg, name or "", ip, discord))
+    how = defaultdict(Counter)
+    for a, _b, h in joins:
+        how[net_of[a]][h] += 1
+    out = []
+    for net, rows in sorted(members.items(), key=lambda x: -len(x[1]))[:n]:
+        rows.sort(key=lambda r: -r[0])
+        out.append({
+            "servers": len(rows), "ips": len({r[2] for r in rows}), "region": net_region.get(net),
+            "best_avg_players": round(best[net], 1), "joined_by": dict(how[net]),
+            "brands": dict(Counter(brand_of(r[1]) for r in rows if brand_of(r[1])).most_common(5)),
+            "discords": len({code_of(r[3]).lower() for r in rows if r[3] and code_of(r[3])}),
+            "examples": [r[1][:80] for r in rows[:4]] + [r[1][:80] for r in rows[-2:]] if len(rows) > 6
+            else [r[1][:80] for r in rows],
+        })
+    return out
+
+
 def _servers_half(cur, now: dt.datetime) -> tuple[dict, dict[int, int], dict[int, set]]:
     cur.execute(SERVERS_SQL, {"now": now, "days": WINDOW_DAYS, "cap": CAP})
     servers = cur.fetchall()
-    net_of = networks(servers)
+    joins: list = []
+    net_of = networks(servers, joins)
     best = defaultdict(float)
     net_mods: dict[int, set] = defaultdict(set)
     net_servers = Counter()
@@ -183,7 +216,7 @@ def _servers_half(cur, now: dt.datetime) -> tuple[dict, dict[int, int], dict[int
     summary = {
         "servers": len(servers), "networks": len(best),
         "networks_of_2_plus": sum(v for k, v in sizes.items() if k >= 2),
-        "biggest_networks": sorted(net_servers.values(), reverse=True)[:5],
+        "biggest_networks": _biggest(servers, net_of, joins, best, net_region),
         "busy_networks": len(busy), "busy_share": round(base, 3),
         "by_region": [{"region": r, "networks": c, "busy_share": round(reg_base[r], 3)}
                       for r, c in reg_nets.most_common()],
@@ -371,14 +404,32 @@ def due(conn, now: dt.datetime | None = None) -> bool:
     return not last or dt.datetime.fromisoformat(last) < now - dt.timedelta(hours=23)
 
 
+def summary(rep: dict) -> dict:
+    """A short version for the log (Docker splits log lines over 16 KB); the full report is in meta."""
+    s, w = rep["on_servers"], rep["workshop"]
+
+    def short(rows, n=5):
+        return [f'{r["title"][:40]}: {r["busy_networks"]}/{r["expected_busy"]}' for r in rows[:n]]
+    return {
+        "generated_at": rep["generated_at"], "version": rep.get("version"), "seconds": rep["seconds"],
+        "networks": {k: s[k] for k in ("servers", "networks", "networks_of_2_plus", "busy_networks", "busy_share")},
+        "biggest_networks": [{k: b[k] for k in ("servers", "ips", "joined_by")} | {"brand": next(iter(b["brands"]), None)}
+                             for b in s["biggest_networks"]],
+        "busy_by_region": {r["region"]: r["busy_share"] for r in s["by_region"]},
+        "most_with_busy (busy/expected)": short(s["highest_lift"]),
+        "least_with_busy (busy/expected)": short(s["lowest_lift"]),
+        "median_keep": w["median_keep"], "removed_but_used": w["removed_but_used"]["mods"],
+        "full_report": "GET /v1/dayz/admin/mod-report",
+    }
+
+
 def run_and_log(conn, now: dt.datetime | None = None) -> dict:
     now = now or dt.datetime.now(dt.timezone.utc)
     rep = report(conn, now)
-    text = json.dumps(rep, separators=(",", ":"), default=str)
-    db.meta_set(conn, "mod_report", text)
+    db.meta_set(conn, "mod_report", json.dumps(rep, separators=(",", ":"), default=str))
     db.meta_set(conn, "mod_report_at", now.isoformat())
     db.meta_set(conn, "mod_report_version", str(VERSION))
-    log.info("LAUNCHERDB_MODREPORT %s", text)
+    log.info("LAUNCHERDB_MODREPORT %s", json.dumps(summary(rep), separators=(",", ":"), default=str))
     return rep
 
 
