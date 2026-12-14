@@ -1392,6 +1392,8 @@ def test_mod_report(conn):
             for d, lst in ((now.date() - 5 * day, first), (now.date() - day, mods_on)):
                 for order, m in enumerate(lst):
                     cur.execute("INSERT INTO server_mods VALUES (%s, %s, %s, %s, 'a2s')", (sid, m, d, order))
+        for i in range(5):   # half the busy servers are in Russia
+            cur.execute("INSERT INTO ip_info (ip, country) VALUES (%s, 'RU')", (f"10.9.{i}.1",))
     conn.commit()
     mod_report.MIN_NETWORKS, saved = 5, mod_report.MIN_NETWORKS
     try:
@@ -1408,7 +1410,15 @@ def test_mod_report(conn):
     assert {r["group"] for r in w["by_framework"]} == {"CF", "no dependencies"}
     s = rep["on_servers"]
     assert s["networks"] == 40 and s["busy_networks"] == 10 and s["busy_share"] == 0.25
-    lift = {r["title"]: r["lift"] for r in s["highest_lift"]}
-    assert lift["Busy mod"] == 4.0 and lift["Faded"] == 0.0 and lift["CF"] == 1.0
+    assert {r["region"]: r["busy_share"] for r in s["by_region"]} == {"eu": round(5 / 35, 3), "ru": 1.0}
+    rows = {r["title"]: r for r in s["most_used"]}
+    busy_mod = rows["Busy mod"]   # 5 RU networks (expect 5 busy) + 5 EU (expect 5/35 each)
+    assert busy_mod["lift"] == 4.0 and busy_mod["expected_busy"] == round(5 + 5 * 5 / 35, 1)
+    assert busy_mod["lift_region_adjusted"] == round(10 / (5 + 25 / 35), 2) and busy_mod["regions"] == {"ru": 5, "eu": 5}
+    assert rows["Faded"]["lift_region_adjusted"] == 0.0 and rows["CF"]["lift_region_adjusted"] == 1.0
+    assert "Faded" not in [r["title"] for r in s["lowest_lift"]]   # 20 EU networks: 2.9 busy expected, too few
+    assert all(r["expected_busy"] >= 3 for r in s["lowest_lift"])
+    assert all(r["busy_networks"] >= 3 for r in s["highest_lift"])
+    assert "on_servers" not in w["by_last_update"][0]
     moves = s["adds_and_drops"]
     assert moves["gaining"][0] == {"mod_id": 5, "title": "Busy mod", "added": 10, "dropped": 0}

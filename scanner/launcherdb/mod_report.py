@@ -13,8 +13,12 @@ Two halves:
    decide the result for "their" mods. Servers are joined into a network when they share a Discord
    invite, or share an IP or a brand word in the name AND most of their less common mods. A network
    is busy when its best server averaged 10+ players over the last 7 days (honest counts, as in
-   busy.py). For mods on 30+ networks the report gives the busy share and the lift against all
-   modded networks: a pattern, not a cause (region, map and server size are not taken out).
+   busy.py). For mods on 30+ networks the report gives the busy share, the lift against all
+   modded networks, and the lift with region taken out: each network is expected to be busy as
+   often as networks in its region (region of its best server, as in the launcher feed), and the
+   adjusted lift is busy networks / expected busy networks. Still a pattern, not a cause (map and
+   server size are not taken out). Lowest-lift lists only mods where 3+ busy networks were
+   expected, so a zero means something.
    Adds and drops: networks whose servers added or dropped each mod over the last 7 days.
 
 Runs once a day after a DayZ check (scan.after_check). Logged as LAUNCHERDB_MODREPORT and kept in
@@ -32,6 +36,7 @@ from collections import Counter, defaultdict
 
 from . import db
 from .discord_invites import code_of
+from .gamehub import region as region_of
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +44,12 @@ MIN_LIFETIME = 1000        # Workshop half: mods with at least this many lifetim
 BUSY_PLAYERS = 10          # a network is busy when its best server averages this many players
 WINDOW_DAYS = 7
 MIN_NETWORKS = 30          # lift is only given for mods on at least this many networks
+MIN_EXPECTED = 3.0         # lowest-lift lists need this many expected busy networks; highest need this many busy
 COMMON_SHARE = 0.2         # mods on more than this share of servers are ignored when matching networks
 SAME_MODS = 0.6            # Jaccard overlap of less common mods that joins two servers into a network
 MAX_GROUP = 400            # brand / IP groups bigger than this are not paired (too generic)
 TOP = 12
+VERSION = 2                # a new version runs at the next check instead of waiting a day
 CAP = 10000
 
 STOPWORDS = set("""
@@ -93,13 +100,15 @@ WITH p AS (
     SELECT server_id,
            avg(LEAST(CASE WHEN list_verdict = 'confirmed' THEN a2s_players
                           ELSE LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players)) END,
-                     %(cap)s)) AS avg_players
+                     %(cap)s)) AS avg_players,
+           avg(rtt_ms) AS rtt
     FROM player_checks
     WHERE checked_at > %(now)s - make_interval(days => %(days)s) AND online
     GROUP BY server_id
 )
-SELECT s.id, host(s.ip), s.current_name, s.discord, s.mod_ids, coalesce(p.avg_players, 0)::float
-FROM servers s LEFT JOIN p ON p.server_id = s.id
+SELECT s.id, host(s.ip), s.current_name, s.discord, s.mod_ids, coalesce(p.avg_players, 0)::float,
+       i.country, p.rtt::int
+FROM servers s LEFT JOIN p ON p.server_id = s.id LEFT JOIN ip_info i ON i.ip = s.ip
 WHERE s.excluded IS NULL AND s.main_server_id IS NULL AND s.override IS DISTINCT FROM 'fake'
   AND coalesce(s.trust_score, 100) >= 50
   AND s.last_seen > %(now)s - interval '2 days'
@@ -140,15 +149,10 @@ def _median(xs):
     return round(statistics.median(xs), 3) if xs else None
 
 
-def _bucket_stats(groups: dict[str, list[tuple[float, bool]]], order: list[str]) -> list[dict]:
-    """groups: label -> [(keep_rate, on_servers)]"""
-    out = []
-    for label in order:
-        rows = groups.get(label, [])
-        if rows:
-            out.append({"group": label, "mods": len(rows), "median_keep": _median([k for k, _ in rows]),
-                        "on_servers": round(sum(1 for _, s in rows if s) / len(rows), 3)})
-    return out
+def _bucket_stats(groups: dict[str, list[float]], order: list[str]) -> list[dict]:
+    """groups: label -> keep rates"""
+    return [{"group": label, "mods": len(groups[label]), "median_keep": _median(groups[label])}
+            for label in order if groups.get(label)]
 
 
 def _servers_half(cur, now: dt.datetime) -> tuple[dict, dict[int, int], dict[int, set]]:
@@ -158,13 +162,18 @@ def _servers_half(cur, now: dt.datetime) -> tuple[dict, dict[int, int], dict[int
     best = defaultdict(float)
     net_mods: dict[int, set] = defaultdict(set)
     net_servers = Counter()
-    for sid, _ip, _n, _d, mods, avg in servers:
+    net_region: dict[int, str] = {}
+    for sid, _ip, _n, _d, mods, avg, country, rtt in servers:
         n = net_of[sid]
+        if n not in net_region or avg > best[n]:
+            net_region[n] = region_of(country, rtt)
         best[n] = max(best[n], avg)
         net_mods[n].update(mods or [])
         net_servers[n] += 1
     busy = {n for n, v in best.items() if v >= BUSY_PLAYERS}
     base = len(busy) / len(best) if best else 0
+    reg_nets, reg_busy = Counter(net_region.values()), Counter(net_region[n] for n in busy)
+    reg_base = {r: reg_busy[r] / c for r, c in reg_nets.items()}
     mod_nets: dict[int, set] = defaultdict(set)
     for n, mods in net_mods.items():
         for m in mods:
@@ -176,13 +185,20 @@ def _servers_half(cur, now: dt.datetime) -> tuple[dict, dict[int, int], dict[int
         "networks_of_2_plus": sum(v for k, v in sizes.items() if k >= 2),
         "biggest_networks": sorted(net_servers.values(), reverse=True)[:5],
         "busy_networks": len(busy), "busy_share": round(base, 3),
+        "by_region": [{"region": r, "networks": c, "busy_share": round(reg_base[r], 3)}
+                      for r, c in reg_nets.most_common()],
     }
     rows = []
     for m, nets in mod_nets.items():
         if len(nets) >= MIN_NETWORKS:
-            share = len(nets & busy) / len(nets)
-            rows.append({"mod_id": m, "networks": len(nets), "servers": mod_servers[m],
-                         "busy_share": round(share, 3), "lift": round(share / base, 2) if base else None})
+            hit = len(nets & busy)
+            expected = sum(reg_base[net_region[n]] for n in nets)
+            rows.append({"mod_id": m, "networks": len(nets), "servers": mod_servers[m], "busy_networks": hit,
+                         "busy_share": round(hit / len(nets), 3),
+                         "lift": round(hit / len(nets) / base, 2) if base else None,
+                         "expected_busy": round(expected, 1),
+                         "lift_region_adjusted": round(hit / expected, 2) if expected else None,
+                         "regions": dict(Counter(net_region[n] for n in nets).most_common(3))})
     return {"summary": summary, "mods": rows}, net_of, mod_nets
 
 
@@ -271,24 +287,23 @@ def report(conn, now: dt.datetime | None = None) -> dict:
         if not life or life < MIN_LIFETIME or subs is None or status not in (None, "public"):
             continue
         k = min(subs / life, 1.0)
-        used = nets(m) > 0
         keep.append(k)
         age = (now - updated).days if updated else None
         by_age["under 3 months" if age is not None and age < 90 else
                "3-12 months" if age is not None and age < 365 else
-               "1-2 years" if age is not None and age < 730 else "over 2 years"].append((k, used))
+               "1-2 years" if age is not None and age < 730 else "over 2 years"].append(k)
         if created:
             years = max((now - created).days / 365.25, 0.25)
             pace = n_updates.get(m, 0) / years
             by_pace["under 1 a year" if pace < 1 else "1-4 a year" if pace < 4 else
-                    "4-12 a year" if pace < 12 else "over 12 a year"].append((k, used))
+                    "4-12 a year" if pace < 12 else "over 12 a year"].append(k)
         hit = [f for f in frameworks if f in deps.get(m, ())]
         for f in hit:
-            by_dep[name(f)].append((k, used))
+            by_dep[name(f)].append(k)
         if not deps.get(m):
-            by_dep["no dependencies"].append((k, used))
+            by_dep["no dependencies"].append(k)
         for t in set(tags or []):
-            by_tag[t].append((k, used))
+            by_tag[t].append(k)
     workshop = {
         "mods_counted": len(keep), "median_keep": _median(keep),
         "by_last_update": _bucket_stats(by_age, ["under 3 months", "3-12 months", "1-2 years", "over 2 years"]),
@@ -327,8 +342,10 @@ def report(conn, now: dt.datetime | None = None) -> dict:
         **servers_half["summary"],
         "mods_on_30_plus_networks": len(rows),
         "most_used": sorted(rows, key=lambda r: -r["networks"])[:TOP],
-        "highest_lift": sorted(rows, key=lambda r: -(r["lift"] or 0))[:TOP],
-        "lowest_lift": sorted(rows, key=lambda r: (r["lift"] or 0))[:TOP],
+        "highest_lift": sorted((r for r in rows if r["busy_networks"] >= MIN_EXPECTED),
+                               key=lambda r: -(r["lift_region_adjusted"] or 0))[:TOP],
+        "lowest_lift": sorted((r for r in rows if r["expected_busy"] >= MIN_EXPECTED),
+                              key=lambda r: (r["lift_region_adjusted"] or 0))[:TOP],
     }
     if moves:
         net = moves["net"]
@@ -341,7 +358,7 @@ def report(conn, now: dt.datetime | None = None) -> dict:
                         "dropped": moves["dropped"].get(m, 0)} for m in sorted(net, key=lambda m: net[m])[:TOP]
                        if net[m] < 0],
         }
-    return {"generated_at": now.isoformat(), "seconds": round(time.monotonic() - t0, 1),
+    return {"generated_at": now.isoformat(), "version": VERSION, "seconds": round(time.monotonic() - t0, 1),
             "busy_means": f"best server averaged {BUSY_PLAYERS}+ players over {WINDOW_DAYS} days",
             "workshop": workshop, "on_servers": on_servers}
 
@@ -349,6 +366,8 @@ def report(conn, now: dt.datetime | None = None) -> dict:
 def due(conn, now: dt.datetime | None = None) -> bool:
     now = now or dt.datetime.now(dt.timezone.utc)
     last = db.meta_get(conn, "mod_report_at")
+    if db.meta_get(conn, "mod_report_version") != str(VERSION):
+        return True
     return not last or dt.datetime.fromisoformat(last) < now - dt.timedelta(hours=23)
 
 
@@ -358,6 +377,7 @@ def run_and_log(conn, now: dt.datetime | None = None) -> dict:
     text = json.dumps(rep, separators=(",", ":"), default=str)
     db.meta_set(conn, "mod_report", text)
     db.meta_set(conn, "mod_report_at", now.isoformat())
+    db.meta_set(conn, "mod_report_version", str(VERSION))
     log.info("LAUNCHERDB_MODREPORT %s", text)
     return rep
 
