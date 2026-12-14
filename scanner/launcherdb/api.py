@@ -43,7 +43,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import busy, config, gamehub, mod_versions, restarts
+from . import busy, config, gamehub, mod_report, mod_versions, restarts
 
 log = logging.getLogger(__name__)
 
@@ -870,6 +870,16 @@ def fake_networks(request: Request, game: str, key: Key = Depends(require_owner)
     g = _game(game)
     return answer(request, lambda: {"game": g, "networks": _rows(
         g, "SELECT * FROM fake_networks ORDER BY servers DESC NULLS LAST LIMIT 200")})
+
+
+@app.get("/v1/dayz/admin/mod-report", tags=["owner"])
+def mod_report_latest(request: Request, key: Key = Depends(require_owner)):
+    """The daily mod report (mod_report.py): Workshop keep rates and upkeep, abandoned, removed and
+    out-of-date mods, and which mods go with busy servers (each network counted once)."""
+    def build():
+        with _pool("dayz").connection() as conn:
+            return mod_report.latest(conn) or {"report": None, "note": "first report runs after the next DayZ check"}
+    return answer(request, build)
 
 
 @app.get("/v1/dayz/admin/mod-hashes", tags=["owner"])

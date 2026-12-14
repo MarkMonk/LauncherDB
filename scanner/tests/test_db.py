@@ -1335,3 +1335,80 @@ async def test_discord_invites_lookup(conn, monkeypatch):
     assert len(discord_invites._due(conn, now + dt.timedelta(days=4))) == 2          # ok ones refresh
     assert discord_invites.code_of("Discord.com/invite/AbC-1") == "AbC-1"
     assert discord_invites.code_of("dsc.gg/x") is None
+
+
+def test_mod_report_networks_and_brands():
+    from launcherdb import mod_report as mr
+    assert mr.brand_of("Rearmed EU4 | Solo Duo Trio") == "rearmed"
+    assert mr.brand_of("[EU] DayZ Vanilla 1PP x10 loot") is None
+    common = [1, 2]
+    servers = [   # (id, ip, name, discord, mod_ids, avg)
+        (1, "1.1.1.1", "Rearmed EU1", None, common + [100, 101, 102], 50.0),
+        (2, "2.2.2.2", "Rearmed EU2", None, common + [100, 101, 102], 5.0),      # brand + same mods
+        (3, "3.3.3.3", "Rearmed US", None, common + [200, 201], 0.0),           # brand, other mods
+        (4, "4.4.4.4", "Other land", "discord.gg/abc", common + [300], 0.0),
+        (5, "5.5.5.5", "Totally else", "https://discord.com/invite/ABC", common, 0.0),  # same Discord
+        (6, "6.6.6.6", "Lonely", None, common + [400], 0.0),
+        (7, "6.6.6.6", "Neighbour", None, common + [400], 0.0),                 # same IP + same mods
+    ] + [(10 + i, f"9.9.9.{i}", f"Filler{i}", None, common, 0.0) for i in range(10)]
+    net = mr.networks(servers)
+    assert net[1] == net[2] != net[3]
+    assert net[4] == net[5] and net[6] == net[7] and net[6] != net[1]
+
+
+def test_mod_report(conn):
+    from launcherdb import mod_report
+    now = dt.datetime(2026, 12, 14, 18, 0, tzinfo=dt.timezone.utc)
+    day = dt.timedelta(days=1)
+    with conn.cursor() as cur:
+        mods = [  # id, title, subs, lifetime, created, updated, status, tags
+            (1, "CF", 900_000, 1_000_000, now - 2000 * day, now - 10 * day, "public", ["Mod"]),
+            (2, "Kept", 8_000, 10_000, now - 400 * day, now - 20 * day, "public", ["Weapons"]),
+            (3, "Faded", 500, 20_000, now - 1500 * day, now - 900 * day, "public", ["Weapons"]),
+            (4, "Gone", None, None, None, None, "removed", None),
+            (5, "Busy mod", 3_000, 5_000, now - 300 * day, now - 5 * day, "public", ["Map"]),
+        ]
+        for m in mods:
+            cur.execute("""INSERT INTO mods (workshop_id, title, subscribers, lifetime_subscribers, created_at,
+                           updated_at, status, tags) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", m)
+        cur.execute("INSERT INTO mod_dependencies VALUES (2, 1), (3, 1), (5, 1)")
+        for i in range(12):
+            cur.execute("INSERT INTO mod_updates (mod_id, updated_at) VALUES (2, %s)", (now - (30 * i + 20) * day,))
+        for d, subs in ((now.date() - 3 * day, 7_000), (now.date() - day, 8_000)):
+            cur.execute("INSERT INTO mod_daily (mod_id, date, subscribers) VALUES (2, %s, %s)", (d, subs))
+        ids = []
+        for i in range(40):   # 40 single-server networks: first 10 run mod 5 and are busy
+            mods_on = [1, 2, 5] if i < 10 else [1, 2, 3] if i < 30 else [1, 4]
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, current_name, mod_ids,
+                                                mods_outdated)
+                           VALUES ('dayz', %s, 2302, now(), %s, %s, %s, %s) RETURNING id""",
+                        (f"10.9.{i}.1", now, f"Server{i:02d}xyz", mods_on, [2] if i == 35 else None))
+            sid = cur.fetchone()[0]
+            ids.append(sid)
+            players = 30 if i < 10 else 1
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                           VALUES (%s, %s, %s, %s, true)""", (sid, now - dt.timedelta(hours=3), players, players))
+            first = [1, 2] if i < 10 else mods_on           # the busy ten added mod 5 this week
+            for d, lst in ((now.date() - 5 * day, first), (now.date() - day, mods_on)):
+                for order, m in enumerate(lst):
+                    cur.execute("INSERT INTO server_mods VALUES (%s, %s, %s, %s, 'a2s')", (sid, m, d, order))
+    conn.commit()
+    mod_report.MIN_NETWORKS, saved = 5, mod_report.MIN_NETWORKS
+    try:
+        assert mod_report.due(conn, now)
+        rep = mod_report.run_and_log(conn, now)
+    finally:
+        mod_report.MIN_NETWORKS = saved
+    assert not mod_report.due(conn, now) and mod_report.latest(conn)["generated_at"] == now.isoformat()
+    w = rep["workshop"]
+    assert w["mods_counted"] == 4 and [r["title"] for r in w["best_kept"]][:2] == ["CF", "Kept"]
+    assert w["worst_kept"][0]["title"] == "Faded" and w["abandoned_but_used"][0]["title"] == "Faded"
+    assert w["removed_but_used"]["top"][0] == {"mod_id": 4, "title": "Gone", "status": "removed", "networks": 10}
+    assert w["rising"]["top"][0]["gained"] == 1000 and w["outdated_on_servers"][0]["title"] == "Kept"
+    assert {r["group"] for r in w["by_framework"]} == {"CF", "no dependencies"}
+    s = rep["on_servers"]
+    assert s["networks"] == 40 and s["busy_networks"] == 10 and s["busy_share"] == 0.25
+    lift = {r["title"]: r["lift"] for r in s["highest_lift"]}
+    assert lift["Busy mod"] == 4.0 and lift["Faded"] == 0.0 and lift["CF"] == 1.0
+    moves = s["adds_and_drops"]
+    assert moves["gaining"][0] == {"mod_id": 5, "title": "Busy mod", "added": 10, "dropped": 0}

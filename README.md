@@ -169,6 +169,13 @@ the day (UTC, 12 values; median of our own checks over 14 days, slots with under
 `servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server
 detail as `typical_players_utc`. With the restart schedule the feed also gives `nextRestartAt`.
 
+**Daily mod report (`mod_report.py`, DayZ).** Once a day after a check: Workshop keep rates
+(current / lifetime subscribers) by upkeep, framework and tag; best and worst kept mods; popular
+mods with no update for 2 years; removed mods still on servers; fastest-growing mods; mods most
+often run out of date; and which mods go with busy servers, counting each network once (servers
+sharing a Discord, or an IP or brand word plus most of their less common mods). Logged as
+`LAUNCHERDB_MODREPORT`; owners read it at `GET /v1/dayz/admin/mod-report`. Patterns, not causes.
+
 **Discord communities (`discord_invites.py`).** Invite links in server names are looked up with
 Discord's public invite endpoint (name, approximate members and online) alongside the history
 imports: at most 300 a run, 1.5 s apart, busiest servers first, refreshed every 3 days (dead
