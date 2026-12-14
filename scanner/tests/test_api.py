@@ -180,11 +180,14 @@ def test_gamehub_feed_shape_and_reports(client):
     with c.cursor() as cur:   # give the busy server a current mod list, DLC and Discord
         cur.execute("""UPDATE servers SET mod_ids = '{1559212036,1564026768}', dlcs = '{livonia}',
                               mods_checked_at = now(), last_populated = now(), discord = 'discord.gg/busy',
-                              mods_outdated = '{1564026768}'
+                              mods_outdated = '{1564026768}', restart_every_min = 240, restart_at_min = 60,
+                              typical_players = '{1,1,2,3,5,8,13,21,34,55,40,20}'
                        WHERE current_name LIKE 'Busy%%'""")
         cur.execute("UPDATE mods SET title = 'CF', file_size = 538560, updated_at = now(), status = 'public' "
                     "WHERE workshop_id = 1559212036")
         cur.execute("UPDATE mods SET status = 'removed' WHERE workshop_id = 1564026768")
+        cur.execute("""INSERT INTO discord_invites (link, code, guild_name, members, online, status, checked_at)
+                       VALUES ('discord.gg/busy', 'busy', 'Busy Community', 1500, 400, 'ok', now())""")
     c.commit()
     from launcherdb import current
     current.refresh(c)
@@ -199,7 +202,12 @@ def test_gamehub_feed_shape_and_reports(client):
     assert busy["address"] == "10.0.0.1:2302" and busy["queryPort"] == 27016
     assert busy["map"] == "chernarusplus" and busy["perspective"] == "3PP" and busy["battlEye"] is True
     assert busy["modIds"] == ["1559212036", "1564026768"] and busy["modsIncomplete"] is False
-    assert busy["dlcs"] == ["livonia"] and busy["discord"] == {"code": "busy", "name": None}
+    assert busy["dlcs"] == ["livonia"]
+    assert busy["discord"] == {"code": "busy", "name": "Busy Community", "members": 1500, "online": 400}
+    assert busy["typicalPlayers"][9] == 55 and busy["busiestHourUtc"] == 18
+    nxt = busy["nextRestartAt"] / 1000 - doc["generatedAt"] / 1000            # restarts 01:00, 05:00, ...
+    assert 0 < nxt <= 240 * 60
+    assert dt.datetime.fromtimestamp(busy["nextRestartAt"] / 1000, dt.timezone.utc).hour % 4 == 1
     assert busy["region"] in ("eu", "us-east", "us-west", "ru", "asia", "oce", "sa", "af")
     assert isinstance(busy["modsCheckedAt"], int) and isinstance(busy["lastPopulated"], int)
     assert doc["modNames"]["1559212036"] == "CF" and doc["modSizes"]["1559212036"] == 538560

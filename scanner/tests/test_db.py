@@ -1256,3 +1256,82 @@ def test_check_totals_survive_absurd_self_reported_counts(conn):
     with conn.cursor() as cur:
         cur.execute("SELECT players, claimed_players, queued FROM check_totals WHERE dim = 'all'")
         assert cur.fetchone() == (2 * totals.PER_SERVER_CAP,) * 3
+
+
+def test_typical_players_by_two_hour_slot(conn):
+    from launcherdb import busy
+    now = dt.datetime(2026, 12, 14, 12, 0, tzinfo=dt.timezone.utc)
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       VALUES ('dayz', '10.7.0.1', 27016, now(), now()) RETURNING id""")
+        sid = cur.fetchone()[0]
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       VALUES ('dayz', '10.7.0.2', 27016, now(), now()) RETURNING id""")
+        empty = cur.fetchone()[0]
+        for day in range(1, 6):          # 5 days: evenings busy (20:37 UTC), mornings quiet (08:37)
+            base = now - dt.timedelta(days=day)
+            for hour, players in ((8, 5 + day), (20, 50 + day)):
+                t = base.replace(hour=hour, minute=37)
+                cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                               VALUES (%s, %s, %s, %s, true), (%s, %s, 0, 0, true)""",
+                            (sid, t, players, players, empty, t))
+        # one check at 14:37 only: too few for that slot
+        cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                       VALUES (%s, %s, 30, 30, true)""", (sid, now - dt.timedelta(hours=-2.6, days=1)))
+    conn.commit()
+    assert busy.due(conn, now)
+    busy.update(conn, now)
+    assert not busy.due(conn, now)
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, typical_players FROM servers WHERE id IN (%s, %s)", (sid, empty))
+        got = dict(cur.fetchall())
+    typical = got[sid]
+    assert len(typical) == 12 and typical[4] == 8 and typical[10] == 53   # medians of 6..10 and 51..55
+    assert typical[7] is None and typical[0] is None                      # one check / none
+    assert got[empty] is None                                             # never had players
+    assert busy.busiest_hour_utc(typical) == 20
+
+
+@pytest.mark.asyncio
+async def test_discord_invites_lookup(conn, monkeypatch):
+    import httpx
+    from launcherdb import discord_invites
+    monkeypatch.setattr(discord_invites, "DELAY", 0)
+
+    async def no_sleep(_):
+        return None
+    monkeypatch.setattr(discord_invites.asyncio, "sleep", no_sleep)
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(str(req.url))
+        if req.url.host == "dsc.gg":
+            return httpx.Response(302, headers={"location": "https://discord.com/invite/Real99"})
+        code = req.url.path.rsplit("/", 1)[-1]
+        if code == "Busy1" and sum("Busy1" in c for c in calls) == 1:
+            return httpx.Response(429, json={"retry_after": 2})
+        if code in ("Busy1", "Real99"):
+            return httpx.Response(200, json={"guild": {"id": "1", "name": f"Guild {code}"},
+                                             "approximate_member_count": 1200, "approximate_presence_count": 300})
+        return httpx.Response(404, json={"code": 10006})
+
+    now = dt.datetime(2026, 12, 14, 14, 0, tzinfo=dt.timezone.utc)
+    with conn.cursor() as cur:
+        for ip, link in (("10.8.0.1", "discord.gg/Busy1"), ("10.8.0.2", "discord.gg/Gone"),
+                         ("10.8.0.3", "dsc.gg/short"), ("10.8.0.4", "discord.gg/Busy1")):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, discord)
+                           VALUES ('dayz', %s, 27016, now(), now(), %s)""", (ip, link))
+    conn.commit()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        r = await discord_invites.backfill(conn, client, now)
+    assert r == {"due": 3, "ok": 2, "invalid": 1, "unresolved": 0, "errors": 0, "stopped": None}
+    with conn.cursor() as cur:
+        cur.execute("SELECT link, code, guild_name, members, online, status FROM discord_invites ORDER BY link")
+        rows = cur.fetchall()
+    assert rows == [("discord.gg/Busy1", "Busy1", "Guild Busy1", 1200, 300, "ok"),
+                    ("discord.gg/Gone", "Gone", None, None, None, "invalid"),
+                    ("dsc.gg/short", "Real99", "Guild Real99", 1200, 300, "ok")]
+    assert discord_invites._due(conn, now) == []                                    # all fresh
+    assert len(discord_invites._due(conn, now + dt.timedelta(days=4))) == 2          # ok ones refresh
+    assert discord_invites.code_of("Discord.com/invite/AbC-1") == "AbC-1"
+    assert discord_invites.code_of("dsc.gg/x") is None

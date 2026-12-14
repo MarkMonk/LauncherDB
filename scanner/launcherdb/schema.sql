@@ -491,3 +491,19 @@ ALTER TABLE servers ADD COLUMN IF NOT EXISTS mods_outdated BIGINT[];
 
 -- Lookups by day (latest lists for server_current, yesterday vs today in mod_versions).
 CREATE INDEX IF NOT EXISTS server_mods_date_idx ON server_mods (date);
+
+-- Typical honest players per 2-hour slot of the day (UTC, 12 values), last 14 days (busy.py).
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS typical_players INTEGER[];
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS typical_players INTEGER[];
+
+-- Discord communities behind invite links in server names (discord_invites.py).
+CREATE TABLE IF NOT EXISTS discord_invites (
+    link       TEXT        PRIMARY KEY,   -- as stored in servers.discord, e.g. discord.gg/AbC12
+    code       TEXT,                      -- the Discord invite code (resolved for dsc.gg links)
+    guild_id   TEXT,
+    guild_name TEXT,
+    members    INTEGER,                   -- approximate, from Discord
+    online     INTEGER,                   -- approximate, from Discord
+    status     TEXT        NOT NULL,      -- ok / invalid / unresolved / error
+    checked_at TIMESTAMPTZ NOT NULL
+);

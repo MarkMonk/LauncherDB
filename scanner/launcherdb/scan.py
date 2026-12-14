@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import httpx
 
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, maps, names, networks,
-               playerlist, rdap, restarts, rust_tags, scum, scum_master, sdtd, steam, totals, current, mod_versions)
+               playerlist, rdap, restarts, rust_tags, scum, scum_master, sdtd, steam, totals, current, mod_versions, busy)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -195,6 +195,12 @@ def after_check(conn, checked_at: dt.datetime) -> None:
         log.exception("Check totals failed")
     if config.IS_DAYZ:   # mod versions: hashes, current versions, outdated mods (mod_versions.py)
         mod_versions.record_and_log(conn, checked_at)
+    try:   # typical players through the day, once a day (busy.py)
+        if busy.due(conn, checked_at):
+            log.info("Typical players through the day updated for %d servers", busy.update(conn, checked_at))
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Typical players update failed")
     try:
         n = current.refresh(conn, checked_at)
         log.info("Current state rebuilt for the API: %d servers", n)

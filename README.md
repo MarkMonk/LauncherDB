@@ -164,6 +164,17 @@ without an update (`same_server`, the real test; changes without one split into 
 Start-up history imports are spaced per game (DayZ 2 min, Rust 7, 7DTD 12, SCUM 17;
 `STARTUP_IMPORTS_DELAY_MIN`) so a deploy doesn't hit the BattleMetrics rate limit.
 
+**Busy hours (`busy.py`).** Once a day each server gets its typical player count per 2-hour slot of
+the day (UTC, 12 values; median of our own checks over 14 days, slots with under 3 checks empty):
+`servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server
+detail as `typical_players_utc`. With the restart schedule the feed also gives `nextRestartAt`.
+
+**Discord communities (`discord_invites.py`).** Invite links in server names are looked up with
+Discord's public invite endpoint (name, approximate members and online) alongside the history
+imports: at most 300 a run, 1.5 s apart, busiest servers first, refreshed every 3 days (dead
+invites every 14). `dsc.gg` short links are followed once to the real invite. The feed's `discord`
+gains `name`, `members` and `online`; dead invites are dropped from it.
+
 **Write churn.** Workshop details are fetched for busy mods every check, but the `mods` row is
 only rewritten when its details change (or once a day for the counts); fetch times live in the
 narrow `mod_fetches` table. Daily counts, dependencies, mod names and each server's daily mod rows

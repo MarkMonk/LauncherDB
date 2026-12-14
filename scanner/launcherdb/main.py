@@ -44,7 +44,7 @@ def _imports() -> None:
         return
     import httpx
 
-    from . import battlemetrics, workshop_history
+    from . import battlemetrics, discord_invites, workshop_history
 
     async def go(conn):
         # The two sites are independent and both slow (Steam's back-off waits minutes), so they
@@ -63,11 +63,13 @@ def _imports() -> None:
             finally:
                 c.close()
 
-        jobs = [one("BattleMetrics history", battlemetrics.backfill)]
+        names = ["BattleMetrics history", "Discord communities"]
+        jobs = [one(names[0], battlemetrics.backfill), one(names[1], discord_invites.backfill)]
         if config.IS_DAYZ and config.CHANGELOG_ENABLED:   # Workshop mods are DayZ's
-            jobs.insert(0, one("Workshop change notes", workshop_history.backfill))
-        results = await asyncio.gather(*jobs)
-        return (results[0], results[1]) if len(results) == 2 else ({}, results[0])
+            names.append("Workshop change notes")
+            jobs.append(one(names[2], workshop_history.backfill))
+        results = dict(zip(names, await asyncio.gather(*jobs)))
+        return results.get("Workshop change notes", {}), results["BattleMetrics history"]
 
     try:
         conn = db.connect()
@@ -83,12 +85,12 @@ def _imports() -> None:
 
 
 def _imports_pending() -> bool:
-    from . import battlemetrics, workshop_history
+    from . import battlemetrics, discord_invites, workshop_history
     conn = db.connect()
     try:
         return (config.IS_DAYZ and config.CHANGELOG_ENABLED
                 and bool(workshop_history.top_mods(conn, config.CHANGELOG_TOP_MODS))) or \
-            (config.BM_ENABLED and bool(battlemetrics.candidates(conn)))
+            (config.BM_ENABLED and bool(battlemetrics.candidates(conn))) or discord_invites.pending(conn)
     finally:
         conn.close()
 

@@ -9,7 +9,11 @@ Each server carries the fields GameHub reads (address "ip:gamePort", queryPort, 
 players, maxPlayers, queue, version, perspective, gameTime, battlEye, modded, modIds,
 modsCheckedAt, modsIncomplete, passwordProtected, region, discord, dlcs, lastPopulated),
 plus LauncherDB's own extras, which GameHub ignores until it uses them: id, trust,
-official, country, modsChangedAt, restartEveryMin, wipeDate, and modsOutdated (only when
+official, country, modsChangedAt, restartEveryMin, nextRestartAt (ms, from the detected
+restart schedule; restarts.py), wipeDate, typicalPlayers and busiestHourUtc (only when the server
+had players in the last 14 days: median players per 2-hour slot of the day in UTC, slot 0 =
+00:00-01:59; busy.py), discord.members and discord.online (Discord's approximate counts once the
+invite was looked up; discord_invites.py), and modsOutdated (only when
 non-empty: mods the server runs in a version older than the Workshop's; a player with the
 current version may be refused (servers that enforce equal mods) or kicked for a data mismatch;
 see mod_versions.py). Server-level extras next to
@@ -30,6 +34,8 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+
+from . import busy, discord_invites, restarts
 
 FEED_MIN_TRUST = int(os.environ.get("FEED_MIN_TRUST", "50"))
 FEED_US_WEST_RTT_MS = int(os.environ.get("FEED_US_WEST_RTT_MS", "125"))
@@ -72,21 +78,34 @@ def _ms(t: dt.datetime | None) -> int | None:
     return int(t.timestamp() * 1000) if t else None
 
 
-def discord_code(link: str | None) -> dict | None:
-    if not link:
+def discord_out(r: dict) -> dict | None:
+    """{code, name, members, online} for the server's Discord invite (discord_invites.py).
+
+    Not looked up yet: the code from a discord.gg link, name null. A dead invite, or a dsc.gg
+    short link not resolved yet: null (a launcher can't open it)."""
+    status = r.get("discord_status")
+    if not r.get("discord") or status == "invalid":
         return None
-    code = link.rstrip("/").rsplit("/", 1)[-1]
-    return {"code": code, "name": None} if code else None
+    code = r.get("discord_code") or discord_invites.code_of(r["discord"])
+    if not code:
+        return None
+    out = {"code": code, "name": r.get("discord_name") if status == "ok" else None}
+    if status == "ok" and r.get("discord_members") is not None:
+        out.update(members=r["discord_members"], online=r.get("discord_online"))
+    return out
 
 
 SERVERS_SQL = """
-SELECT server_id, host(ip) AS ip, game_port, query_port, name, map_raw, map, players, max_players,
-       queue, version, perspective, game_time, battleye, modded, mod_ids, mods_checked_at,
-       mods_changed_at, password, country, discord, dlcs, last_populated, trust_score, official,
-       rtt_ms, restart_every_min, wipe_date, mods_outdated
-FROM server_current
-WHERE trust_score IS NULL OR trust_score >= %(min_trust)s
-ORDER BY players DESC NULLS LAST, server_id
+SELECT c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c.map_raw, c.map, c.players,
+       c.max_players, c.queue, c.version, c.perspective, c.game_time, c.battleye, c.modded, c.mod_ids,
+       c.mods_checked_at, c.mods_changed_at, c.password, c.country, c.discord, c.dlcs, c.last_populated,
+       c.trust_score, c.official, c.rtt_ms, c.restart_every_min, c.restart_at_min, c.wipe_date,
+       c.mods_outdated, c.typical_players,
+       d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
+       d.online AS discord_online, d.status AS discord_status
+FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
+WHERE c.trust_score IS NULL OR c.trust_score >= %(min_trust)s
+ORDER BY c.players DESC NULLS LAST, c.server_id
 """
 
 MODS_SQL = """
@@ -95,7 +114,7 @@ FROM mods WHERE workshop_id = ANY(%(ids)s)
 """
 
 
-def server_out(r: dict) -> dict:
+def server_out(r: dict, now: dt.datetime | None = None) -> dict:
     mod_ids = r["mod_ids"]
     modded = bool(r["modded"]) or bool(mod_ids)
     out = {
@@ -116,7 +135,7 @@ def server_out(r: dict) -> dict:
         "modsIncomplete": modded and mod_ids is None,
         "passwordProtected": bool(r["password"]),
         "region": region(r["country"], r["rtt_ms"]),
-        "discord": discord_code(r["discord"]),
+        "discord": discord_out(r),
         "lastPopulated": _ms(r["last_populated"]),
         # LauncherDB extras
         "id": r["server_id"],
@@ -125,8 +144,13 @@ def server_out(r: dict) -> dict:
         "country": r["country"],
         "modsChangedAt": _ms(r["mods_changed_at"]),
         "restartEveryMin": r["restart_every_min"],
+        "nextRestartAt": _ms(restarts.next_restart(r["restart_every_min"], r["restart_at_min"], now))
+        if r["restart_every_min"] and r.get("restart_at_min") is not None and now else None,
         "wipeDate": r["wipe_date"].isoformat() if r["wipe_date"] else None,
     }
+    if r.get("typical_players"):   # 12 values, 2-hour slots of the day in UTC (busy.py)
+        out["typicalPlayers"] = r["typical_players"]
+        out["busiestHourUtc"] = busy.busiest_hour_utc(r["typical_players"])
     if r["mods_outdated"]:   # older than the Workshop's version: players may not be able to join
         out["modsOutdated"] = [str(m) for m in r["mods_outdated"]]
     dlcs = dlcs_for(out["map"], r["dlcs"])
@@ -149,7 +173,7 @@ def build(servers: list[dict], mods: list[dict], now: dt.datetime, attribution: 
             status[k] = m["status"]
     return {
         "generatedAt": _ms(now),
-        "servers": [server_out(r) for r in servers],
+        "servers": [server_out(r, now) for r in servers],
         "modNames": names,
         "modSizes": sizes,
         "modUpdated": updated,

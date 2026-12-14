@@ -43,7 +43,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import config, gamehub, mod_versions, restarts
+from . import busy, config, gamehub, mod_versions, restarts
 
 log = logging.getLogger(__name__)
 
@@ -305,6 +305,9 @@ def server_out(r: dict, now: dt.datetime) -> dict:
         "restart": {"every_minutes": r["restart_every_min"], "first_utc": _hhmm(r["restart_at_min"]),
                     "next_at": nxt},
         "discord": r["discord"],
+        "discord_community": _discord_community(r),
+        "typical_players_utc": r.get("typical_players"),   # 12 values, 2-hour slots from 00:00 UTC
+        "busiest_hour_utc": busy.busiest_hour_utc(r.get("typical_players")),
         "first_seen": r["first_seen"],
         "reply_ms": r["rtt_ms"],
         "peak_today": r["peak_today"],
@@ -597,8 +600,19 @@ def servers(
     return answer(request, build)
 
 
+def _discord_community(r: dict) -> dict | None:
+    """Name and size of the server's Discord, once its invite was looked up (discord_invites.py)."""
+    if r.get("discord_status") != "ok":
+        return None
+    return {"code": r.get("discord_code"), "name": r.get("discord_name"), "members": r.get("discord_members"),
+            "online": r.get("discord_online")}
+
+
 def _server_or_404(g: str, sid: int, key: Key) -> dict:
-    r = _one(g, "SELECT * FROM server_current WHERE server_id = %s", (sid,))
+    r = _one(g, """SELECT c.*, d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
+                          d.online AS discord_online, d.status AS discord_status
+                   FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
+                   WHERE c.server_id = %s""", (sid,))
     if r is None and key.tier == "owner":     # the owner can look at hidden servers too
         r = _one(g, """SELECT s.id AS server_id, NULL::timestamptz AS checked_at, s.current_name AS name, s.ip,
                               s.game_port, s.query_port, coalesce(s.map_name, s.map) AS map, s.version,
