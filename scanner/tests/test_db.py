@@ -1496,3 +1496,18 @@ def test_status_last_24h(conn):
     assert d["imports"] == {"ok": 1, "failed": 0, "unfinished": 0, "answered": [25, 25]}
     assert [f["kind"] for f in d["failures"]] == ["light"] and d["failures"][0]["error"].startswith("RuntimeError")
     assert d["hidden"] == {"empty_ip_farm": 1}
+
+
+def test_record_mods_drops_impossible_workshop_ids(conn):
+    from launcherdb import db
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       VALUES ('dayz', '10.40.0.1', 2302, now(), now()) RETURNING id""")
+        sid = cur.fetchone()[0]
+        db.record_mods(cur, sid, dt.date(2026, 12, 15),
+                       [(1559212036, "CF"), (2**64 - 1, "junk"), (-5, "junk2"), (1564026768, "COT")],
+                       "a2s", hashes=[11, 22, 33, 44])
+        cur.execute("SELECT mod_ids, mod_hashes FROM servers WHERE id = %s", (sid,))
+        assert cur.fetchone() == ([1559212036, 1564026768], [11, 44])
+        cur.execute("SELECT mod_id, hash FROM server_mods WHERE server_id = %s ORDER BY load_order", (sid,))
+        assert cur.fetchall() == [(1559212036, 11), (1564026768, 44)]

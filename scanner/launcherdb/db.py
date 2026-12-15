@@ -189,6 +189,9 @@ def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_playe
     )
 
 
+MAX_WORKSHOP_ID = 10**12   # Workshop ids are about 3.8e9 in 2026; anything far beyond is garbage
+
+
 def record_mods(cur, server_id: int, now: dt.datetime | dt.date, mods: list[tuple[int, str]], source: str,
                 hashes: list[int] | None = None, dlcs: list[str] | None = None) -> None:
     """A server's mod list as just read: replaces today's rows (lists change during the day),
@@ -198,6 +201,13 @@ def record_mods(cur, server_id: int, now: dt.datetime | dt.date, mods: list[tupl
         date, at = now.date(), now
     else:
         date, at = now, dt.datetime.combine(now, dt.time(), tzinfo=dt.timezone.utc)
+    keep = [i for i, (wid, _) in enumerate(mods) if 0 < wid <= MAX_WORKSHOP_ID]
+    if len(keep) < len(mods):   # a garbage id (seen Dec 2026) once failed a whole check's write
+        log.warning("Server %s reports impossible Workshop ids %s; left out",
+                    server_id, [wid for wid, _ in mods if not 0 < wid <= MAX_WORKSHOP_ID][:5])
+        mods = [mods[i] for i in keep]
+        if hashes:
+            hashes = [hashes[i] if i < len(hashes) else None for i in keep]
     ids = [wid for wid, _ in mods]
     for wid, name in mods:
         cur.execute(
