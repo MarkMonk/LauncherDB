@@ -1468,3 +1468,31 @@ def test_empty_ip_farms(conn):
         cur.execute("DELETE FROM player_checks WHERE checked_at < %s", (now - dt.timedelta(hours=60),))
     conn.commit()
     assert ip_farms.evaluate(conn, now)["enough_history"] is False
+
+
+def test_status_last_24h(conn):
+    from launcherdb import status
+    now = dt.datetime(2026, 12, 15, 15, 0, tzinfo=dt.timezone.utc)
+    h = dt.timedelta(hours=1)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM scan_runs")
+        for i, (kind, start, fin, listed, answered, err) in enumerate([
+                ("light", now - 30 * h, now - 30 * h, 100, 90, None),          # older than a day: left out
+                ("light", now - 20 * h, now - 20 * h, 4000, 3900, None),
+                ("light", now - 18 * h, now - 18 * h, 4100, 4000, None),
+                ("light", now - 12 * h, None, None, None, "RuntimeError: no SCUM master proxy answered"),
+                ("light", now - 10 * h, None, None, None, None),                # never finished
+                ("full", now - 8 * h, now - 8 * h, 4200, 4100, None),
+                ("imports", now - 6 * h, now - 6 * h, None, 25, None),
+                ("light", now - 0.5 * h, None, None, None, None)]):           # still running
+            cur.execute("""INSERT INTO scan_runs (kind, started_at, finished_at, servers_listed, servers_answered, error)
+                           VALUES (%s, %s, %s, %s, %s, %s)""", (kind, start, fin, listed, answered, err))
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, excluded)
+                       VALUES ('dayz', '10.30.0.1', 2302, now(), %s, 'empty_ip_farm')""", (now - h,))
+        d = status.last_24h(cur, now)
+    assert d["light"] == {"ok": 2, "failed": 1, "unfinished": 1, "listed": [4000, 4100], "answered": [3900, 4000],
+                          "longest_gap_h": 9.5, "last_started": (now - 0.5 * h).isoformat(timespec="minutes")}
+    assert d["full"] == {"ok": 1, "failed": 0, "unfinished": 0, "listed": [4200, 4200], "answered": [4100, 4100]}
+    assert d["imports"] == {"ok": 1, "failed": 0, "unfinished": 0, "answered": [25, 25]}
+    assert [f["kind"] for f in d["failures"]] == ["light"] and d["failures"][0]["error"].startswith("RuntimeError")
+    assert d["hidden"] == {"empty_ip_farm": 1}

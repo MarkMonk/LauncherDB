@@ -170,6 +170,12 @@ player in 7 days (with at least 3 days of our checks) is a farm: its servers are
 the IP comes back as soon as any of its servers gets a player. Servers marked `genuine` are never
 hidden. The owner status page lists the flagged IPs (`empty_ip_farms`).
 
+**Last 24 hours in every status line.** Each `LAUNCHERDB_SUMMARY_<GAME>` line (written after every
+check and import) carries `last_24h`: per run kind the runs that finished, failed or never finished,
+the range of servers listed and answered, the longest gap between light checks, the last five
+failures, and how many servers are hidden and why. The log reader only keeps about 300 lines (two
+hours of DayZ), so the latest line alone shows how the whole day went.
+
 **Busy hours (`busy.py`).** Once a day each server gets its typical player count per 2-hour slot of
 the day (UTC, 12 values; median of our own checks over 14 days, slots with under 3 checks empty):
 `servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server

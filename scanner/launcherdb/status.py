@@ -552,6 +552,40 @@ def storage(cur) -> dict:
     return out
 
 
+def last_24h(cur, now: dt.datetime | None = None) -> dict:
+    """Every run of the last 24 hours in a few numbers, so the latest summary line alone shows how
+    the whole day went (the log reader only keeps about 300 lines; DayZ fills that in 2 hours)."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    runs = _rows(cur, """
+        SELECT id, kind, started_at, finished_at, servers_listed, servers_answered, error
+        FROM scan_runs WHERE started_at > %s - interval '24 hours' ORDER BY started_at""", (now,))
+    out: dict = {"since": (now - dt.timedelta(hours=24)).isoformat(timespec="minutes")}
+    for kind in sorted({r["kind"] for r in runs}):
+        rs = [r for r in runs if r["kind"] == kind]
+        done = [r for r in rs if r["finished_at"] and not r["error"]]
+        k = {"ok": len(done), "failed": sum(1 for r in rs if r["error"]),
+             "unfinished": sum(1 for r in rs if not r["finished_at"] and not r["error"]
+                               and r["started_at"] < now - dt.timedelta(hours=2))}
+        listed = [r["servers_listed"] for r in done if r["servers_listed"] is not None]
+        answered = [r["servers_answered"] for r in done if r["servers_answered"] is not None]
+        if kind != "imports" and listed:
+            k["listed"] = [min(listed), max(listed)]
+        if answered:
+            k["answered"] = [min(answered), max(answered)]
+        if kind == "light" and len(rs) > 1:
+            starts = [r["started_at"] for r in rs]
+            k["longest_gap_h"] = round(max((b - a).total_seconds() for a, b in zip(starts, starts[1:])) / 3600, 1)
+        if kind == "light":
+            k["last_started"] = rs[-1]["started_at"].isoformat(timespec="minutes")
+        out[kind] = k
+    out["failures"] = [{"id": r["id"], "kind": r["kind"], "at": r["started_at"].isoformat(timespec="minutes"),
+                        "error": (r["error"] or "")[:160]} for r in runs if r["error"]][-5:]
+    out["hidden"] = {r["excluded"]: r["n"] for r in _rows(cur, """
+        SELECT excluded, count(*) AS n FROM servers
+        WHERE excluded IS NOT NULL AND last_seen > %s - interval '24 hours' GROUP BY 1""", (now,))}
+    return out
+
+
 def summary() -> dict:
     """The short version: totals, the latest check, the latest runs and storage."""
     conn = db.connect()
@@ -574,6 +608,7 @@ def summary() -> dict:
             s["runs"] = _rows(cur, """
                 SELECT id, kind, started_at, finished_at, servers_listed, servers_answered, error
                 FROM scan_runs ORDER BY id DESC LIMIT 3""")
+            s["last_24h"] = last_24h(cur)
             s["storage"] = storage(cur)
         return s
     finally:

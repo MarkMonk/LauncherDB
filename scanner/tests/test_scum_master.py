@@ -55,14 +55,32 @@ def test_mixed_records_keep_boundaries():
 
 def test_malformed_replies_are_rejected():
     with pytest.raises(ValueError):
-        scum_master.parse(reply(record(), b"truncated"))
+        scum_master.parse(reply(record())[:-1])                      # length prefix wrong
     with pytest.raises(ValueError):
-        scum_master.parse(reply(record())[:-1])
+        scum_master.parse(reply(b"x" * 600))                         # nothing readable
+    with pytest.raises(ValueError):                                  # mostly unreadable
+        scum_master.parse(reply(record(), b"\x01" * 5000, record(port=7002), record(port=7003)))
+    assert scum_master.parse(reply()) == []
+
+
+def test_unreadable_records_are_skipped():
+    odd = bytearray(record(b"Strange new layout", port=7002))
+    odd[9:9] = b"\x99\x99\x99\x99\x99"                               # five unknown bytes: no longer fits
+    tricky = b"zz\x01\x02\x03\x04\x05\x06\x07\xad\xdeyy"              # a marker that doesn't start a record
+    skipped = []
+    recs = scum_master.parse(reply(record(port=7001), bytes(odd), tricky, record(port=7003), record(port=7004)),
+                             skipped)
+    assert [r.port for r in recs] == [7001, 7003, 7004]
+    assert len(skipped) == 1 and skipped[0][1] == len(odd) + len(tricky)
+    assert skipped[0][2].startswith(bytes(odd[:8]).hex())
+    # a short unreadable tail after good records is dropped
+    skipped = []
+    assert [r.port for r in scum_master.parse(reply(record(), b"truncated"), skipped)] == [7777]
+    assert skipped[0][1] == 9
+    # a bad record first, good ones after
     bad = bytearray(record())
     bad[7:9] = b"\x00\x00"
-    with pytest.raises(ValueError):
-        scum_master.parse(reply(bytes(bad), record()))
-    assert scum_master.parse(reply()) == []
+    assert [r.port for r in scum_master.parse(reply(bytes(bad), record(port=7005), record(port=7006)))] == [7005, 7006]
 
 
 @pytest.mark.asyncio

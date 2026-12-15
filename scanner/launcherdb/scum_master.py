@@ -20,9 +20,12 @@ which tests it against records captured from the proxies in Oct 2026):
     +29  name length, then the name  +33 / +34
     then 00 EF BE (very old builds: EF BE)
 
-A long record has 53 01 at +10 and 00 at +15. Records can't be found by searching the
-blob (a name could contain anything), so they are walked one after another; a record that
-doesn't fit the layout makes the whole reply unusable (we then try the next proxy).
+A long record has 53 01 at +10 and 00 at +15. Records are walked one after another. A record
+that doesn't fit the layout (on 15 Dec 2026 one appeared ~1,950 records in on every proxy) is
+skipped: the walk resumes at the next AD DE marker where a record fits AND the record after it
+fits too (or the reply ends), so a marker inside a name can't fool it. The skipped bytes are
+logged in hex so the new layout can be worked out. A reply needing more than MAX_SKIPS skips,
+or more than MAX_SKIPPED_SHARE of its bytes, is still rejected (we then try the next proxy).
 
 One reply carries every server's player count, so a SCUM check is a single request:
 the list's count is stored as both the listed and the server's own count.
@@ -44,6 +47,9 @@ MAX_REPLY = 16 * 1024 * 1024
 MARKER = b"\xad\xde"
 END = b"\x00\xef\xbe"
 OLD_END = b"\xef\xbe"
+MAX_SKIPS = 20
+MAX_SKIPPED_SHARE = 0.02
+TAIL_SLACK = 256          # unreadable bytes at the very end that are dropped quietly-ish
 
 
 @dataclass
@@ -120,19 +126,56 @@ def _record(blob: bytes, pos: int, long: bool) -> Record:
     )
 
 
-def parse(reply: bytes) -> list[Record]:
-    """Every record in a proxy reply (length prefix included). ValueError if malformed."""
+def _fits_chain(blob: bytes, pos: int) -> bool:
+    """A record fits at pos, and so does the next one (or the reply ends right after it)."""
+    lay = _layout(blob, pos)
+    if lay is None:
+        return False
+    end = lay[1]
+    return end == len(blob) or _layout(blob, end) is not None
+
+
+def _resync(blob: bytes, pos: int) -> int | None:
+    """The next position after pos where records fit again, or None."""
+    i = blob.find(MARKER, pos + 8)
+    while i != -1:
+        q = i - 7
+        if q > pos and _fits_chain(blob, q):
+            return q
+        i = blob.find(MARKER, i + 1)
+    return None
+
+
+def parse(reply: bytes, skipped: list | None = None) -> list[Record]:
+    """Every record in a proxy reply (length prefix included). Unreadable records are skipped
+    (see the module notes); each skip is added to `skipped` as (byte, length, first bytes in hex).
+    ValueError if the reply is malformed or too much of it is unreadable."""
     if len(reply) < 4 or struct.unpack_from("<I", reply)[0] != len(reply) - 4:
         raise ValueError("length prefix doesn't match the reply")
-    out, pos = [], 4
+    out, pos, skips = [], 4, []
     while pos < len(reply):
         lay = _layout(reply, pos)
         if lay is None:
-            raise ValueError(f"record at byte {pos} doesn't fit the known layout "
-                             f"({len(out)} read before it)")
+            nxt = _resync(reply, pos)
+            if nxt is None:
+                if out and len(reply) - pos <= TAIL_SLACK:
+                    nxt = len(reply)
+                else:
+                    raise ValueError(f"record at byte {pos} doesn't fit the known layout "
+                                     f"({len(out)} read before it, nothing readable after it)")
+            skips.append((pos, nxt - pos, reply[pos:pos + 96].hex()))
+            if len(skips) > MAX_SKIPS or sum(n for _, n, _ in skips) > MAX_SKIPPED_SHARE * len(reply) + 512:
+                raise ValueError(f"too much of the reply doesn't fit the known layout "
+                                 f"({len(skips)} gaps, first at byte {skips[0][0]})")
+            pos = nxt
+            continue
         long, end = lay
         out.append(_record(reply, pos, long))
         pos = end
+    if skips and not out:
+        raise ValueError("no record in the reply fits the known layout")
+    if skipped is not None:
+        skipped.extend(skips)
     return out
 
 
@@ -163,8 +206,12 @@ async def fetch() -> list[Record]:
     for addr in order:
         host, _, port = addr.rpartition(":")
         try:
-            recs = parse(await _ask(host, int(port), config.SCUM_MASTER_TIMEOUT))
+            skipped: list = []
+            recs = parse(await _ask(host, int(port), config.SCUM_MASTER_TIMEOUT), skipped)
             log.info("SCUM master list from %s: %d servers", addr, len(recs))
+            for at, n, head in skipped:
+                log.warning("SCUM master list: skipped %d unreadable bytes at byte %d (new record layout?): %s",
+                            n, at, head)
             _good = addr
             return recs
         except Exception as e:  # noqa: BLE001 - try the next proxy
