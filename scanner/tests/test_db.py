@@ -1429,3 +1429,42 @@ def test_mod_report(conn):
     assert len(_json.dumps(short)) < 4000 and short["networks"]["networks"] == 40
     moves = s["adds_and_drops"]
     assert moves["gaining"][0] == {"mod_id": 5, "title": "Busy mod", "added": 10, "dropped": 0}
+
+
+def test_empty_ip_farms(conn):
+    from launcherdb import ip_farms
+    now = dt.datetime(2026, 12, 15, 2, 0, tzinfo=dt.timezone.utc)
+    with conn.cursor() as cur:
+        ids = {}
+        for ip, n in (("10.20.0.1", 12), ("10.20.0.2", 12), ("10.20.0.3", 5)):
+            for k in range(n):
+                cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, current_name)
+                               VALUES ('dayz', %s, %s, now(), %s, %s) RETURNING id""",
+                            (ip, 2302 + k * 10, now - dt.timedelta(hours=1), f"Fakename{k} |X15LOOT|TRADER"))
+                ids.setdefault(ip, []).append(cur.fetchone()[0])
+                for h in (100, 50, 2):    # four days of history, all empty
+                    cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                                   VALUES (%s, %s, 0, 0, true)""", (ids[ip][-1], now - dt.timedelta(hours=h)))
+        cur.execute("UPDATE player_checks SET a2s_players = 4, steam_players = 4 WHERE server_id = %s",
+                    (ids["10.20.0.2"][3],))                       # one real server on the second IP
+        cur.execute("UPDATE servers SET override = 'genuine' WHERE id = %s", (ids["10.20.0.1"][0],))
+    conn.commit()
+
+    r = ip_farms.evaluate(conn, now)
+    assert r["ips_flagged"] == 1 and r["servers_on_them"] == 12 and r["excluded_now"] == 11
+    with conn.cursor() as cur:
+        cur.execute("SELECT host(ip), count(*) FILTER (WHERE excluded = 'empty_ip_farm') FROM servers "
+                    "WHERE host(ip) LIKE '10.20.0.%%' GROUP BY 1 ORDER BY 1")
+        assert cur.fetchall() == [("10.20.0.1", 11), ("10.20.0.2", 0), ("10.20.0.3", 0)]
+        # a player turns up on the farm IP: it comes back
+        cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                       VALUES (%s, %s, 2, 2, true)""", (ids["10.20.0.1"][5], now - dt.timedelta(minutes=30)))
+    conn.commit()
+    r = ip_farms.evaluate(conn, now)
+    assert r["ips_flagged"] == 0 and r["restored_now"] == 11 and r["servers_hidden"] == 0
+
+    # too little history: nothing flagged
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM player_checks WHERE checked_at < %s", (now - dt.timedelta(hours=60),))
+    conn.commit()
+    assert ip_farms.evaluate(conn, now)["enough_history"] is False

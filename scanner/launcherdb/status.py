@@ -131,6 +131,13 @@ def _hosting(cur) -> dict:
                (SELECT count(*) FROM servers WHERE excluded = 'fake_network') AS servers_hidden
         FROM fake_networks WHERE flagged
     """)[0]
+    h["empty_ip_farms"] = _rows(cur, """
+        SELECT host(s.ip) AS ip, coalesce(i.provider, i.as_name, '?') AS network, count(*) AS servers,
+               min(s.current_name) AS example
+        FROM servers s LEFT JOIN ip_info i ON i.ip = s.ip
+        WHERE s.excluded = 'empty_ip_farm' AND s.last_seen > now() - interval '24 hours'
+        GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 30
+    """)
     h["farm_networks"] = _rows(cur, """
         SELECT coalesce(i.provider, i.as_name, 'not looked up') AS network, count(*) AS farm_ips,
                sum(f.listings) AS listings

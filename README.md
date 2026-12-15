@@ -164,6 +164,12 @@ without an update (`same_server`, the real test; changes without one split into 
 Start-up history imports are spaced per game (DayZ 2 min, Rust 7, 7DTD 12, SCUM 17;
 `STARTUP_IMPORTS_DELAY_MIN`) so a deploy doesn't hit the BattleMetrics rate limit.
 
+**Empty IP farms (`ip_farms.py`, DayZ).** An IP with 12+ listed servers where not one had a real
+player in 7 days (with at least 3 days of our checks) is a farm: its servers are marked
+`excluded = 'empty_ip_farm'` and leave the feed, stats and reports. Checked after every analysis;
+the IP comes back as soon as any of its servers gets a player. Servers marked `genuine` are never
+hidden. The owner status page lists the flagged IPs (`empty_ip_farms`).
+
 **Busy hours (`busy.py`).** Once a day each server gets its typical player count per 2-hour slot of
 the day (UTC, 12 values; median of our own checks over 14 days, slots with under 3 checks empty):
 `servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server
