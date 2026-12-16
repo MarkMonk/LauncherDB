@@ -43,7 +43,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import busy, config, gamehub, mod_report, mod_versions, restarts
+from . import busy, config, gamehub, mod_report, mod_versions, restarts, suspect_counts
 
 log = logging.getLogger(__name__)
 
@@ -870,6 +870,19 @@ def fake_networks(request: Request, game: str, key: Key = Depends(require_owner)
     g = _game(game)
     return answer(request, lambda: {"game": g, "networks": _rows(
         g, "SELECT * FROM fake_networks ORDER BY servers DESC NULLS LAST LIMIT 200")})
+
+
+@app.get("/v1/{game}/admin/suspect-counts", tags=["owner"])
+def suspect_counts_report(request: Request, game: str, key: Key = Depends(require_owner)):
+    """Servers whose own player count looks inflated (own count far above Steam's, or a login
+    queue always equal to the player count) over the last 3 days. Measured only: nothing is
+    hidden or recounted."""
+    g = _game(game)
+
+    def build():
+        with _pool(g).connection() as conn, conn.cursor() as cur:
+            return {"game": g, **suspect_counts.report(cur)}
+    return answer(request, build)
 
 
 @app.get("/v1/dayz/admin/mod-report", tags=["owner"])

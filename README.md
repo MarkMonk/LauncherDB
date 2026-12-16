@@ -181,6 +181,12 @@ error is passed through `redact()`: the values of the secret environment variabl
 with `***`, and anything shaped like `key=`, `token=` or `Bearer ...` is masked. Errors stored
 before this are cleaned when the schema is applied at start-up.
 
+**Suspect player counts (`suspect_counts.py`), measured only.** Over the last 3 days: servers
+whose own count averages 10+ while Steam's list shows far fewer (or none), and servers whose
+login queue is always exactly their player count. Nothing is hidden or recounted; owners see the
+list at `GET /v1/{game}/admin/suspect-counts`, and a compact version (counts and the top five IPs)
+is in every status line.
+
 **Busy hours (`busy.py`).** Once a day each server gets its typical player count per 2-hour slot of
 the day (UTC, 12 values; median of our own checks over 14 days, slots with under 3 checks empty):
 `servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server

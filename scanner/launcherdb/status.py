@@ -609,6 +609,12 @@ def summary() -> dict:
                 SELECT id, kind, started_at, finished_at, servers_listed, servers_answered, error
                 FROM scan_runs ORDER BY id DESC LIMIT 3""")
             s["last_24h"] = last_24h(cur)
+            try:   # servers whose own player count looks inflated (suspect_counts.py), measured only
+                from . import suspect_counts
+                s["suspect_counts"] = suspect_counts.compact(cur)
+            except Exception:  # noqa: BLE001
+                conn.rollback()
+                log.exception("Suspect counts failed")
             s["storage"] = storage(cur)
         return s
     finally:

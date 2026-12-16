@@ -1548,3 +1548,40 @@ def test_keys_are_redacted_from_logs_and_run_errors(conn, monkeypatch):
     with conn.cursor() as cur:
         cur.execute("SELECT error FROM scan_runs WHERE id = %s", (old,))
         assert cur.fetchone()[0] == "HTTPStatusError: for url 'https://s/?key=***&x=1'"
+
+
+def test_suspect_counts(conn):
+    from launcherdb import suspect_counts
+    now = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
+    with conn.cursor() as cur:
+        def server(ip, name, port=2302):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, current_name)
+                           VALUES ('dayz', %s, %s, now(), now(), %s) RETURNING id""", (ip, port, name))
+            return cur.fetchone()[0]
+        boosted = [server("10.50.0.1", f"RU boosted {i}", 2302 + 10 * i) for i in range(2)]   # same host
+        real = server("10.50.0.2", "Honest busy")
+        queue_only = server("10.50.0.3", "Queue odd")
+        quiet = server("10.50.0.4", "Quiet")
+        for h in range(0, 48, 4):                     # 12 checks over two days
+            t = now - dt.timedelta(hours=h + 1)
+            for sid in boosted:                        # claims 80, Steam 0, queue = players
+                cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online,
+                                                          queue, list_verdict) VALUES (%s, %s, 0, 80, true, 80, 'confirmed')""",
+                            (sid, t))
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online, queue)
+                           VALUES (%s, %s, 60, 62, true, 0)""", (real, t))
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online, queue)
+                           VALUES (%s, %s, 30, 30, true, 30)""", (queue_only, t))
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                           VALUES (%s, %s, 0, 2, true)""", (quiet, t))
+        rep = suspect_counts.report(cur, now)
+        small = suspect_counts.compact(cur, now)
+    names = {r["name"]: r for r in rep["servers_list"]}
+    assert set(names) == {"RU boosted 0", "RU boosted 1", "Queue odd"}
+    b = names["RU boosted 0"]
+    assert b["own_over_steam"] and b["queue_equals_players"] and b["steam_zero_share"] == 1.0 and b["checks"] == 12
+    assert names["Queue odd"]["queue_equals_players"] and not names["Queue odd"]["own_over_steam"]
+    assert rep["servers"] == 3 and rep["both"] == 2 and rep["players_claimed_avg"] == 190
+    assert rep["by_ip"][0] == {"ip": "10.50.0.1", "network": None, "country": None, "servers": 2,
+                               "own_avg_total": 160.0, "both_signs": 2, "example": "RU boosted 0"}
+    assert small["top_ips"][0] == ["10.50.0.1", 2, 160.0, 2] and small["servers"] == 3
