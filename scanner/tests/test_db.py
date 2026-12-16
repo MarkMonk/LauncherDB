@@ -1,5 +1,6 @@
 """Database round trip. Runs only when TEST_DATABASE_URL points at an empty test database."""
 import datetime as dt
+import sys
 import os
 
 import pytest
@@ -1511,3 +1512,39 @@ def test_record_mods_drops_impossible_workshop_ids(conn):
         assert cur.fetchone() == ([1559212036, 1564026768], [11, 44])
         cur.execute("SELECT mod_id, hash FROM server_mods WHERE server_id = %s ORDER BY load_order", (sid,))
         assert cur.fetchall() == [(1559212036, 11), (1564026768, 44)]
+
+
+def test_keys_are_redacted_from_logs_and_run_errors(conn, monkeypatch):
+    import logging
+    from launcherdb import db, redact
+    monkeypatch.setenv("STEAM_API_KEY", "ABCDEF0123456789SECRETKEY")
+    msg = ("HTTPStatusError: Server error '502 Bad Gateway' for url "
+           "'https://api.steampowered.com/IGameServersService/GetServerList/v1/?key=ABCDEF0123456789SECRETKEY&limit=10'")
+    out = redact.redact(msg)
+    assert "SECRETKEY" not in out and "key=***&limit=10" in out
+    assert redact.redact("GET https://x/y?token=abc123def&x=1") == "GET https://x/y?token=***&x=1"
+    assert redact.redact("Authorization: Bearer eyJhbGciOi.abc-def_ghi") == "Authorization: Bearer ***"
+    assert redact.redact("raw ABCDEF0123456789SECRETKEY in text") == "raw *** in text"
+    assert redact.redact(None) is None and redact.redact("monkey business") == "monkey business"
+
+    try:
+        raise RuntimeError(msg)
+    except RuntimeError:
+        rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "Light check failed", None, sys.exc_info())
+    text = redact.RedactingFormatter("%(message)s").format(rec)
+    assert "Light check failed" in text and "Traceback" in text and "SECRETKEY" not in text
+
+    run = db.start_run(conn, "light")
+    db.finish_run(conn, run, error=msg)
+    with conn.cursor() as cur:
+        cur.execute("SELECT error FROM scan_runs WHERE id = %s", (run,))
+        assert "SECRETKEY" not in cur.fetchone()[0]
+        # errors stored before the fix are cleaned when the schema is applied
+        cur.execute("INSERT INTO scan_runs (kind, error) VALUES ('light', %s) RETURNING id",
+                    ("HTTPStatusError: for url 'https://s/?key=OLDKEY999&x=1'",))
+        old = cur.fetchone()[0]
+    conn.commit()
+    db.init_schema(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT error FROM scan_runs WHERE id = %s", (old,))
+        assert cur.fetchone()[0] == "HTTPStatusError: for url 'https://s/?key=***&x=1'"

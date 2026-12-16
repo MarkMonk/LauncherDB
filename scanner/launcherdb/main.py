@@ -19,7 +19,7 @@ import time
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from . import analysis, config, db, scan, status
+from . import analysis, config, db, redact, scan, status
 
 log = logging.getLogger("launcherdb")
 _lock = threading.Lock()  # never run two scans at once
@@ -189,7 +189,7 @@ def serve() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    redact.setup_logging(config.LOG_LEVEL)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("apscheduler").setLevel(logging.WARNING)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "serve"

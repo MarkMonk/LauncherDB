@@ -10,6 +10,8 @@ from psycopg.types.json import Jsonb  # noqa: F401  (used by phase 2)
 
 from . import config
 
+from .redact import redact  # noqa: E402
+
 log = logging.getLogger(__name__)
 
 
@@ -43,7 +45,7 @@ def finish_run(conn: psycopg.Connection, run_id: int, error: str | None = None, 
     with conn.cursor() as cur:
         cur.execute(
             f"UPDATE scan_runs SET {', '.join(cols)} WHERE id = %(id)s",
-            {"id": run_id, "error": error, **counts},
+            {"id": run_id, "error": redact(error), **counts},
         )
     conn.commit()
 

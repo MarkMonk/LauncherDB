@@ -507,3 +507,7 @@ CREATE TABLE IF NOT EXISTS discord_invites (
     status     TEXT        NOT NULL,      -- ok / invalid / unresolved / error
     checked_at TIMESTAMPTZ NOT NULL
 );
+
+-- Keys in stored run errors (an HTTP error's URL carried the Steam key, Dec 2026); redact.py masks new ones.
+UPDATE scan_runs SET error = regexp_replace(error, '((?:api_?key|key|access_token|token|password|secret)=)[^&\s''"<>]+', '\1***', 'gi')
+WHERE error ~* '(key|token|password|secret)=[^*]';

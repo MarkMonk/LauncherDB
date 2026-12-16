@@ -903,8 +903,8 @@ def providers(request: Request, game: str, key: Key = Depends(require_owner)):
 
 def main() -> None:
     import uvicorn
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from .redact import setup_logging
+    setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("API_PORT", "8080")),
                 proxy_headers=True, forwarded_allow_ips="*", log_level="info", access_log=False)
 

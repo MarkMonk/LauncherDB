@@ -176,6 +176,11 @@ the range of servers listed and answered, the longest gap between light checks, 
 failures, and how many servers are hidden and why. The log reader only keeps about 300 lines (two
 hours of DayZ), so the latest line alone shows how the whole day went.
 
+**Keys stay out of logs (`redact.py`).** Every log line (tracebacks included) and every stored run
+error is passed through `redact()`: the values of the secret environment variables are replaced
+with `***`, and anything shaped like `key=`, `token=` or `Bearer ...` is masked. Errors stored
+before this are cleaned when the schema is applied at start-up.
+
 **Busy hours (`busy.py`).** Once a day each server gets its typical player count per 2-hour slot of
 the day (UTC, 12 values; median of our own checks over 14 days, slots with under 3 checks empty):
 `servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server
