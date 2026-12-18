@@ -1,4 +1,5 @@
-"""One-off look at a game we don't cover yet, to decide whether to add it (Dec 2026: Project Zomboid).
+"""One-off look at a game we don't cover yet, to decide whether to add it (Dec 2026: Project Zomboid,
+then Conan Exiles).
 
 Run once by the DayZ scanner a few minutes after start-up (main.serve), then never again for
 the same app (meta 'probe_<appid>_done'). It reads Steam's server list for the app, queries a
@@ -38,11 +39,14 @@ def _short(v: str, n: int = 80) -> str:
     return v if len(v) <= n else v[:n] + f"…(+{len(v) - n})"
 
 
-async def _list(client: httpx.AsyncClient, app_id: int) -> list[steam.ListedServer]:
+async def _list(client: httpx.AsyncClient, app_id: int, capped: list | None = None) -> list[steam.ListedServer]:
     base = f"\\appid\\{app_id}"
     seen: dict[tuple[str, int], steam.ListedServer] = {}
     for f in (base, base + "\\noplayers\\1", base + "\\nor\\1\\noplayers\\1"):
-        for row in await steam._get_list(client, f):   # noqa: SLF001 (same package)
+        rows = await steam._get_list(client, f)          # noqa: SLF001 (same package)
+        if capped is not None and steam._capped(len(rows)):   # noqa: SLF001
+            capped.append([f, len(rows)])
+        for row in rows:
             s = steam._parse_server(row)                 # noqa: SLF001
             if s:
                 seen[(s.ip, s.query_port)] = s
@@ -77,6 +81,10 @@ def summarise(listed: list[steam.ListedServer], answers: list[tuple]) -> dict:
             "maps_top": _top(Counter(s.map for s in listed), 10),
             "tags_top": _top(Counter(t for s in listed for t in (s.gametype or "").split(",") if t), 20),
             "biggest_ips": _top(Counter(s.ip for s in listed), 5),
+            "ips_with_10plus": sum(1 for n in Counter(s.ip for s in listed).values() if n >= 10),
+            "named_official": sum(1 for s in listed if re.search(r"\bofficial\b", s.name or "", re.I)),
+            "named_official_players": sum(s.players for s in listed
+                                          if re.search(r"\bofficial\b", s.name or "", re.I)),
         },
     }
     infos = [(s, i, r) for s, i, r in answers if i is not None]
@@ -112,8 +120,9 @@ def summarise(listed: list[steam.ListedServer], answers: list[tuple]) -> dict:
 
 
 async def run(conn, app_id: int, name: str) -> dict:
+    capped: list = []
     async with httpx.AsyncClient() as client:
-        listed = await _list(client, app_id)
+        listed = await _list(client, app_id, capped)
     with_players = [s for s in listed if s.players > 0]
     empty = [s for s in listed if s.players == 0]
     rnd = random.Random(app_id)
@@ -121,7 +130,7 @@ async def run(conn, app_id: int, name: str) -> dict:
               + rnd.sample(empty, min(SAMPLE_EMPTY, len(empty))))
     sem = asyncio.Semaphore(CONCURRENCY)
     answers = await asyncio.gather(*[_ask(s, sem) for s in sample])
-    rep = {"app_id": app_id, "game": name, **summarise(listed, answers)}
+    rep = {"app_id": app_id, "game": name, "capped_requests": capped, **summarise(listed, answers)}
     text = json.dumps(rep, separators=(",", ":"), ensure_ascii=False)[:15000]
     db.meta_set(conn, f"probe_{app_id}", text)
     db.meta_set(conn, f"probe_{app_id}_done", "1")

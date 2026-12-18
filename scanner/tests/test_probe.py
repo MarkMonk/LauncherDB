@@ -24,6 +24,11 @@ def test_summary_counts_and_spots_mod_lists():
     sl = rep["steam_list"]
     assert sl["servers"] == 3 and sl["ips"] == 2 and sl["with_players"] == 2 and sl["players"] == 28
     assert sl["players_buckets"] == {"20-49": 1, "0": 1, "1-4": 1}
+    assert sl["ips_with_10plus"] == 0 and sl["named_official"] == 0
+    official = steam.ListedServer("3.3.3.3", 27015, 7777, None, "Official Server #1234 - PvP", "Exiled Lands",
+                                  "3.0.1", 12, 40, "")
+    sl2 = probe.summarise(listed + [official], [])["steam_list"]
+    assert sl2["named_official"] == 1 and sl2["named_official_players"] == 12
     smp = rep["sample"]
     assert smp["asked"] == 3 and smp["answered"] == 2 and smp["errors"] == {"TimeoutError": 1}
     assert smp["rules_answered"] == 1 and smp["rules_errors"] == {"TimeoutError": 1}
@@ -34,7 +39,7 @@ def test_summary_counts_and_spots_mod_lists():
 def test_run_samples_and_logs(monkeypatch):
     listed = [_listed(f"10.0.0.{i}", 16261, i % 3) for i in range(40)]
 
-    async def fake_list(client, app_id):
+    async def fake_list(client, app_id, capped=None):
         assert app_id == 108600
         return listed
 
