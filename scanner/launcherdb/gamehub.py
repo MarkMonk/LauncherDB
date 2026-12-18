@@ -181,3 +181,56 @@ def build(servers: list[dict], mods: list[dict], now: dt.datetime, attribution: 
         "source": "LauncherDB",
         "attribution": attribution,
     }
+
+
+# ---------------------------------------------------------------- SCUM (GameHub, Dec 2026)
+# SCUM servers come from SCUM's own master list (scum_master.py), not Steam: no queries, no
+# mods, no player lists. The address is the one the master list gives, which is what SCUM's own
+# browser joins. Play style comes from the name (pvp / pve / pvp-pve), as the master record's
+# play-style number isn't documented; password isn't known, so it's left out.
+
+SCUM_SQL = """
+SELECT c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c.players, c.max_players,
+       c.version, coalesce(c.game_time, nullif(c.settings->>'time', '')) AS game_time, c.country,
+       c.official, c.tags, c.trust_score, c.wipe_date, c.restart_every_min, c.rtt_ms, c.last_populated,
+       c.typical_players, c.discord,
+       d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
+       d.online AS discord_online, d.status AS discord_status
+FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
+WHERE c.online AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
+ORDER BY c.players DESC NULLS LAST, c.server_id
+"""
+
+SCUM_PLAYSTYLES = ("pvp-pve", "pvp", "pve")
+
+
+def scum_out(r: dict) -> dict:
+    tags = r["tags"] or []
+    out = {
+        "id": r["server_id"],
+        "address": f"{r['ip']}:{r['game_port'] or r['query_port']}",
+        "name": r["name"],
+        "players": r["players"] or 0,
+        "maxPlayers": r["max_players"] or 0,
+        "version": r["version"],
+        "country": r["country"],
+        "region": region(r["country"], r["rtt_ms"]),
+        "official": r["official"],
+        "playstyle": next((p for p in SCUM_PLAYSTYLES if p in tags), None),
+        "gameTime": r["game_time"],
+        "trust": r["trust_score"],
+        "wipeDate": r["wipe_date"].isoformat() if r["wipe_date"] else None,
+        "restartEveryMin": r["restart_every_min"],
+        "discord": discord_out(r),
+        "lastPopulated": _ms(r["last_populated"]),
+        "tags": [t for t in tags if not t.startswith("playstyle:")],
+    }
+    if r.get("typical_players"):
+        out["typicalPlayers"] = r["typical_players"]
+        out["busiestHourUtc"] = busy.busiest_hour_utc(r["typical_players"])
+    return out
+
+
+def build_scum(servers: list[dict], now: dt.datetime, attribution: dict) -> dict:
+    return {"game": "scum", "generatedAt": _ms(now), "servers": [scum_out(r) for r in servers],
+            "source": "LauncherDB", "attribution": attribution}

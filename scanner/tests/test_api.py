@@ -193,7 +193,7 @@ def test_gamehub_feed_shape_and_reports(client):
     current.refresh(c)
     c.close()
     from launcherdb import api
-    api._feed["at"] = 0
+    api._feeds["dayz"]["at"] = 0
     r = client.get("/v1/servers")                      # no key needed
     assert r.status_code == 200 and "public" in r.headers["cache-control"]
     doc = r.json()
@@ -244,7 +244,7 @@ def test_regions():
 
 def test_public_stats_match_the_feed(client):
     from launcherdb import api
-    api._feed["at"] = 0
+    api._feeds["dayz"]["at"] = 0
     api._stats["at"] = 0
     feed = client.get("/v1/servers").json()["servers"]
     r = client.get("/v1/stats")                         # no key needed
@@ -255,3 +255,58 @@ def test_public_stats_match_the_feed(client):
     assert dayz["serversWithPlayers"] == sum(1 for s in feed if s["players"] > 0)
     assert dayz["peakPlayers24h"] >= dayz["players"] and isinstance(dayz["modsInUse"], int)
     assert client.get("/v1/stats", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+
+
+def test_scum_launcher_feed(client):
+    import json
+
+    from launcherdb import api, config, db
+    from launcherdb import gamehub
+    config.DB_SCHEMA = "scum"
+    try:
+        c = db.connect()
+        db.init_schema(c)
+        with c.cursor() as cur:
+            for i, (name, players, tags, trust, online) in enumerate([
+                ("[EU] Wild PVE | x3 loot | discord.gg/wild", 35, ["pve", "loot:x3", "playstyle:2"], 80, True),
+                ("SCUM Server Official EU Hardcore", 60, ["hardcore", "playstyle:0"], 100, True),
+                ("Shady one", 90, [], 20, True),                      # below the trust filter
+                ("Gone quiet", 0, [], 90, False),                     # not on the latest list
+            ]):
+                cur.execute("""INSERT INTO servers (game, ip, query_port, game_port, first_seen, last_seen, current_name)
+                               VALUES ('scum', %s, 7002, 7002, now(), now(), %s) RETURNING id""",
+                            (f"10.9.9.{i + 1}", name))
+                sid = cur.fetchone()[0]
+                cur.execute("""INSERT INTO server_current (server_id, checked_at, name, ip, game_port, query_port,
+                                   online, players, max_players, version, official, tags, trust_score, country,
+                                   settings, wipe_date, rtt_ms)
+                               VALUES (%s, now(), %s, %s, 7002, 7002, %s, %s, 128, '1.3.6.4', %s, %s, %s, 'DE',
+                                       '{"time": "18:09", "playstyle": "2"}', %s, 30)""",
+                            (sid, name, f"10.9.9.{i + 1}", online, players, "Official" in name, tags, trust,
+                             dt.date(2026, 12, 12) if i == 0 else None))
+        c.commit()
+        c.close()
+    finally:
+        config.DB_SCHEMA = "public"
+    api._feeds["scum"]["at"] = 0
+
+    r = client.get("/v1/servers?game=scum")
+    assert r.status_code == 200 and "max-age=60" in r.headers["cache-control"] and "authorization" not in r.request.headers
+    doc = json.loads(r.content)
+    assert doc["game"] == "scum" and doc["attribution"] == api.ATTRIBUTION
+    names = [s["name"] for s in doc["servers"]]
+    assert names == ["SCUM Server Official EU Hardcore", "[EU] Wild PVE | x3 loot | discord.gg/wild"]
+    wild = doc["servers"][1]
+    assert wild["address"] == "10.9.9.1:7002" and wild["players"] == 35 and wild["maxPlayers"] == 128
+    assert wild["playstyle"] == "pve" and wild["gameTime"] == "18:09" and wild["official"] is False
+    assert wild["wipeDate"] == "2026-12-12" and wild["country"] == "DE" and wild["region"] == "eu"
+    assert wild["tags"] == ["pve", "loot:x3"] and wild["trust"] == 80
+    assert doc["servers"][0]["playstyle"] is None and doc["servers"][0]["official"] is True
+    assert set(wild) >= {"id", "address", "name", "players", "maxPlayers", "version", "country", "official",
+                         "playstyle", "gameTime", "trust", "wipeDate", "restartEveryMin"}
+    assert gamehub.SCUM_PLAYSTYLES[0] == "pvp-pve"
+
+    again = client.get("/v1/servers?game=scum", headers={"If-None-Match": r.headers["etag"]})
+    assert again.status_code == 304
+    assert client.get("/v1/servers?game=rust").status_code == 404
+    assert json.loads(client.get("/v1/servers").content).get("modNames") is not None   # DayZ unchanged

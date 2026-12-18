@@ -412,31 +412,48 @@ FEED_SECONDS = int(os.environ.get("FEED_CACHE_SECONDS", "60"))
 REPORT_MAX_BYTES = 256 * 1024
 REPORTS_PER_MINUTE = int(os.environ.get("REPORTS_PER_MINUTE", "20"))   # per sender (in memory only)
 _reports: dict[str, deque] = defaultdict(deque)
-_feed: dict[str, Any] = {"at": 0.0, "body": b"", "etag": ""}
 _feed_lock = threading.Lock()
 
 
-def _feed_body() -> tuple[bytes, str]:
-    """The feed, built at most once per FEED_SECONDS (one builder at a time)."""
+FEED_GAMES = ("dayz", "scum")
+_feeds: dict[str, dict] = {g: {"at": 0.0, "body": b"", "etag": ""} for g in FEED_GAMES}
+
+
+def _feed_body(game: str = "dayz") -> tuple[bytes, str]:
+    """A launcher feed, built at most once per FEED_SECONDS (one builder at a time)."""
+    f = _feeds[game]
     with _feed_lock:
-        if time.monotonic() - _feed["at"] < FEED_SECONDS and _feed["body"]:
-            return _feed["body"], _feed["etag"]
+        if time.monotonic() - f["at"] < FEED_SECONDS and f["body"]:
+            return f["body"], f["etag"]
         now = dt.datetime.now(dt.timezone.utc)
-        servers = _rows("dayz", gamehub.SERVERS_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
-        ids = sorted({m for r in servers for m in (r["mod_ids"] or [])})
-        mods = _rows("dayz", gamehub.MODS_SQL, {"ids": ids}) if ids else []
-        doc = gamehub.build(servers, mods, now, ATTRIBUTION)
+        if game == "scum":
+            servers = _rows("scum", gamehub.SCUM_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
+            doc = gamehub.build_scum(servers, now, ATTRIBUTION)
+        else:
+            servers = _rows("dayz", gamehub.SERVERS_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
+            ids = sorted({m for r in servers for m in (r["mod_ids"] or [])})
+            mods = _rows("dayz", gamehub.MODS_SQL, {"ids": ids}) if ids else []
+            doc = gamehub.build(servers, mods, now, ATTRIBUTION)
         body = json.dumps(doc, default=_json_default, separators=(",", ":")).encode()
         etag = '"' + hashlib.sha1(body).hexdigest()[:20] + '"'
-        _feed.update(at=time.monotonic(), body=body, etag=etag)
+        f.update(at=time.monotonic(), body=body, etag=etag)
         return body, etag
 
 
-@app.get("/v1/servers", tags=["launcher"], summary="DayZ servers for launchers (GameHub format)")
-def launcher_servers(request: Request):
-    """Every visible DayZ server in the GameHub launcher's format, with mod names and sizes.
-    No key needed; built once a minute and cached by Cloudflare. Fields: see launcherdb/gamehub.py."""
-    body, etag = _feed_body()
+@app.get("/v1/servers", tags=["launcher"], summary="Servers for launchers (GameHub format): DayZ or SCUM")
+def launcher_servers(request: Request, game: str = "dayz"):
+    """Every visible server in the GameHub launcher's format. No key needed; built once a
+    minute and cached by Cloudflare (ETag / 304 supported).
+
+    - `game=dayz` (default): DayZ servers with mod names and sizes.
+    - `game=scum`: SCUM servers from SCUM's own master list (address, players, version, country,
+      official, playstyle from the name, in-game time, trust, wipe date, Discord).
+
+    Fields: see launcherdb/gamehub.py."""
+    game = (game or "dayz").strip().lower()
+    if game not in FEED_GAMES:
+        raise HTTPException(404, f"No launcher feed for {game!r}; available: {', '.join(FEED_GAMES)}")
+    body, etag = _feed_body(game)
     headers = {"ETag": etag, "Cache-Control": f"public, max-age={FEED_SECONDS}, s-maxage={FEED_SECONDS}"}
     if _etag_matches(request, etag):
         return Response(status_code=304, headers=headers)
