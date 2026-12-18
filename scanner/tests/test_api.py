@@ -310,3 +310,60 @@ def test_scum_launcher_feed(client):
     assert again.status_code == 304
     assert client.get("/v1/servers?game=rust").status_code == 404
     assert json.loads(client.get("/v1/servers").content).get("modNames") is not None   # DayZ unchanged
+
+
+def test_pz_launcher_feed(client):
+    import json
+
+    from launcherdb import api, config, db
+    config.DB_SCHEMA = "pz"
+    try:
+        c = db.connect()
+        db.init_schema(c)
+        with c.cursor() as cur:
+            cur.execute("DELETE FROM server_current")
+            for i, (name, players, tags, trust, online, settings, pw) in enumerate([
+                ("Knox Survivors | PvE | discord.gg/knox", 14,
+                 ["build:42.13.1", "b42", "pve", "modded", "whitelist"], 90, True, '{"modCount": "12"}', False),
+                ("Vanilla PvP", 30, ["build:42.13.1", "b42", "pvp", "vanilla"], 85, True, '{}', True),
+                ("No keywords yet", 2, [], 70, True, None, False),     # light data only: flags unknown
+                ("Shady one", 50, ["pvp"], 20, True, None, False),     # below the trust filter
+                ("Gone quiet", 0, ["pve"], 90, False, None, False),    # not on the latest list
+            ]):
+                cur.execute("""INSERT INTO servers (game, ip, query_port, game_port, first_seen, last_seen, current_name)
+                               VALUES ('pz', %s, 16261, 16261, now(), now(), %s) RETURNING id""",
+                            (f"10.8.8.{i + 1}", name))
+                sid = cur.fetchone()[0]
+                cur.execute("""INSERT INTO server_current (server_id, checked_at, name, ip, game_port, query_port, map,
+                                   online, players, max_players, version, password, tags, trust_score, country,
+                                   settings, wipe_date, rtt_ms, discord)
+                               VALUES (%s, now(), %s, %s, 16261, 16261, 'Muldraugh, KY', %s, %s, 32, '42.13.1', %s,
+                                       %s, %s, 'US', %s, %s, 120, %s)""",
+                            (sid, name, f"10.8.8.{i + 1}", online, players, pw, tags, trust, settings,
+                             dt.date(2026, 12, 1) if i == 0 else None, "discord.gg/knox" if i == 0 else None))
+        c.commit()
+        c.close()
+    finally:
+        config.DB_SCHEMA = "public"
+    api._feeds["pz"]["at"] = 0
+
+    r = client.get("/v1/servers?game=pz")
+    assert r.status_code == 200 and "max-age=60" in r.headers["cache-control"] and r.headers.get("etag")
+    doc = json.loads(r.content)
+    assert doc["game"] == "pz" and doc["attribution"] == api.ATTRIBUTION
+    assert [s["name"] for s in doc["servers"]] == ["Vanilla PvP", "Knox Survivors | PvE | discord.gg/knox",
+                                                   "No keywords yet"]
+    pvp, knox, unknown = doc["servers"]
+    assert knox["address"] == "10.8.8.1:16261" and knox["queryPort"] == 16261 and knox["map"] == "Muldraugh, KY"
+    assert (knox["pvp"], knox["modded"], knox["whitelist"], knox["modCount"]) == (False, True, True, 12)
+    assert knox["passwordProtected"] is False and knox["wipeDate"] == "2026-12-01" and knox["trust"] == 90
+    assert knox["discord"] == {"code": "knox", "name": None}
+    assert knox["tags"] == ["build:42.13.1", "b42", "pve", "modded", "whitelist"]
+    assert (pvp["pvp"], pvp["modded"], pvp["whitelist"], pvp["modCount"]) == (True, False, False, None)
+    assert pvp["passwordProtected"] is True
+    assert (unknown["pvp"], unknown["modded"], unknown["whitelist"]) == (None, None, None)
+    assert set(knox) >= {"id", "address", "queryPort", "name", "map", "players", "maxPlayers", "version", "country",
+                         "region", "passwordProtected", "pvp", "modded", "whitelist", "modCount", "trust",
+                         "wipeDate", "restartEveryMin", "discord", "lastPopulated", "tags"}
+    assert "mods" not in knox and "description" not in knox
+    assert client.get("/v1/servers?game=pz", headers={"If-None-Match": r.headers["etag"]}).status_code == 304

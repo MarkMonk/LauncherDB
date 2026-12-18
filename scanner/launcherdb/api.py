@@ -416,7 +416,7 @@ _reports: dict[str, deque] = defaultdict(deque)
 _feed_lock = threading.Lock()
 
 
-FEED_GAMES = ("dayz", "scum")
+FEED_GAMES = ("dayz", "scum", "pz")
 _feeds: dict[str, dict] = {g: {"at": 0.0, "body": b"", "etag": ""} for g in FEED_GAMES}
 
 
@@ -430,6 +430,9 @@ def _feed_body(game: str = "dayz") -> tuple[bytes, str]:
         if game == "scum":
             servers = _rows("scum", gamehub.SCUM_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
             doc = gamehub.build_scum(servers, now, ATTRIBUTION)
+        elif game == "pz":
+            servers = _rows("pz", gamehub.PZ_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
+            doc = gamehub.build_pz(servers, now, ATTRIBUTION)
         else:
             servers = _rows("dayz", gamehub.SERVERS_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
             ids = sorted({m for r in servers for m in (r["mod_ids"] or [])})
@@ -441,7 +444,7 @@ def _feed_body(game: str = "dayz") -> tuple[bytes, str]:
         return body, etag
 
 
-@app.get("/v1/servers", tags=["launcher"], summary="Servers for launchers (GameHub format): DayZ or SCUM")
+@app.get("/v1/servers", tags=["launcher"], summary="Servers for launchers (GameHub format): DayZ, SCUM or Project Zomboid")
 def launcher_servers(request: Request, game: str = "dayz"):
     """Every visible server in the GameHub launcher's format. No key needed; built once a
     minute and cached by Cloudflare (ETag / 304 supported).
@@ -449,6 +452,9 @@ def launcher_servers(request: Request, game: str = "dayz"):
     - `game=dayz` (default): DayZ servers with mod names and sizes.
     - `game=scum`: SCUM servers from SCUM's own master list (address, players, version, country,
       official, playstyle from the name, in-game time, trust, wipe date, Discord).
+    - `game=pz`: Project Zomboid public dedicated servers (hidden and player-hosted left out):
+      address, query port, map, build, PvP, modded, whitelist, mod count, trust, wipe date, Discord.
+      Mod names and the description aren't included: read them from the server (A2S_RULES).
 
     Fields: see launcherdb/gamehub.py."""
     game = (game or "dayz").strip().lower()
