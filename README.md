@@ -185,7 +185,10 @@ before this are cleaned when the schema is applied at start-up.
 whose own count averages 10+ while Steam's list shows far fewer (or none), and servers whose
 login queue is always exactly their player count. Nothing is hidden or recounted; owners see the
 list at `GET /v1/{game}/admin/suspect-counts`, and a compact version (counts and the top five IPs)
-is in every status line.
+is in every status line. Rule since 18 Dec 2026: a server showing **both** signs is marked
+`inflated_count` and counted at Steam's figure everywhere (its checks are stored with
+`list_verdict = 'inflated'`, and its last 14 days are re-marked). Nothing is hidden, and a server
+that stops showing both signs counts normally again.
 
 **Busy hours (`busy.py`).** Once a day each server gets its typical player count per 2-hour slot of
 the day (UTC, 12 values; median of our own checks over 14 days, slots with under 3 checks empty):

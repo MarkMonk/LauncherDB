@@ -13,7 +13,7 @@ import httpx
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, ip_farms, maps, names,
                networks,
                playerlist, rdap, restarts, rust_tags, scum, scum_master, sdtd, steam, totals, current, mod_versions, busy,
-               mod_report)
+               mod_report, suspect_counts)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -31,12 +31,16 @@ class Result:
     settings: dict[str, str] | None = None   # 7 Days to Die, SCUM: A2S_RULES as key/value settings
     mod_hashes: list[int] | None = None   # DayZ: per mod, as the server reports it (A2S only)
     dlcs: list[str] | None = None         # DayZ: DLC the server needs (A2S only)
+    inflated: bool = False   # server known to inflate its own count (suspect_counts.py): use Steam's
 
     @property
     def list_verdict(self) -> str | None:
         if not self.info:
             return None
-        return playerlist.verdict(self.info.players, self.listed.players, self.plist)
+        v = playerlist.verdict(self.info.players, self.listed.players, self.plist)
+        # a matching player list doesn't count for a server known to inflate its count: the
+        # honest count then falls back to the lower of its own and Steam's figure
+        return "inflated" if self.inflated and v == "confirmed" else v
 
 
 def perspective(tags: str) -> str | None:
@@ -235,6 +239,11 @@ def analyse(conn) -> None:
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Trust analysis failed")
+    try:   # servers that inflate their own player count get Steam's (suspect_counts.py)
+        suspect_counts.apply(conn)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Inflated-count check failed")
 
 
 async def _list_servers(client: httpx.AsyncClient):
@@ -268,6 +277,7 @@ def _save_farms(conn, farm_map, samples: list[Result], now: dt.datetime) -> None
 
 def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: bool) -> None:
     with conn.cursor() as cur:
+        inflated = suspect_counts.flagged(cur)
         for r in results:
             s, info = r.listed, r.info
             raw_tags = info.keywords if info and info.keywords else s.gametype
@@ -291,6 +301,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 tags=tags.tags if tags else None,
                 name_info=name_info, wiped_at=born, settings=r.settings,
             )
+            r.inflated = sid in inflated
             db.record_check(
                 cur, sid, now,
                 steam_players=s.players,

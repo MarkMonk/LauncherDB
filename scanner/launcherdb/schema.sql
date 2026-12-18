@@ -511,3 +511,6 @@ CREATE TABLE IF NOT EXISTS discord_invites (
 -- Keys in stored run errors (an HTTP error's URL carried the Steam key, Dec 2026); redact.py masks new ones.
 UPDATE scan_runs SET error = regexp_replace(error, '((?:api_?key|key|access_token|token|password|secret)=)[^&\s''"<>]+', '\1***', 'gi')
 WHERE error ~* '(key|token|password|secret)=[^*]';
+
+-- Server inflates its own player count (both signs in suspect_counts.py): counted at Steam's figure.
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS inflated_count BOOLEAN NOT NULL DEFAULT false;

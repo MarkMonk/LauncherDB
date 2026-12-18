@@ -1,4 +1,4 @@
-"""Servers whose own player count looks inflated: measured only, nothing is hidden or changed.
+"""Servers whose own player count looks inflated, and what we do about it.
 
 Found in Dec 2026: 12 Russian servers on one host (185.125.216.184) claim 60-95 players each
 while Steam's list shows them empty, and every one reports a login queue exactly equal to its
@@ -11,14 +11,24 @@ Over the last DAYS days of our checks (online checks only), a server is listed w
     players, or
   - queue_equals_players: in QUEUE_SHARE+ of its checks with MIN_QUEUE+ players, the reported
     queue is exactly the player count.
-Both need MIN_CHECKS checks. The report gives each server's averages and shares, grouped by IP,
-so we can judge before deciding whether to count these servers differently.
+Both need MIN_CHECKS checks. The report gives each server's averages and shares, grouped by IP.
+
+Rule (added 18 Dec 2026, after three days of measuring): a server showing BOTH signs is marked
+servers.inflated_count. Its checks are stored with list_verdict 'inflated' instead of 'confirmed',
+so everything that counts players (feed, stats, busy hours, reports) uses the lower of its own and
+Steam's figure, which is Steam's. Its checks of the last BUSY_WINDOW_DAYS are re-marked the same
+way when it is flagged. Nothing is hidden. Checked after every analysis: a server that stops
+showing both signs is unmarked, and its next checks count normally again. On the day it was added
+this matched exactly the 19 servers on 185.125.216.184.
 
 Owners: GET /v1/{game}/admin/suspect-counts. A compact version rides in every status line.
 """
 from __future__ import annotations
 
 import datetime as dt
+import logging
+
+log = logging.getLogger(__name__)
 
 DAYS = 3
 MIN_CHECKS = 6
@@ -27,6 +37,7 @@ STEAM_SHARE = 0.3
 STEAM_ZERO_SHARE = 0.8
 QUEUE_SHARE = 0.8
 MIN_QUEUE = 5
+BUSY_WINDOW_DAYS = 14   # busy.py's window: re-mark that much history when a server is flagged
 
 _SQL = """
 WITH c AS (
@@ -100,12 +111,44 @@ def report(cur, now: dt.datetime | None = None) -> dict:
         "players_claimed_avg": round(sum(r["own_avg"] or 0 for r in rows)),
         "by_ip": _by_ip(rows)[:30],
         "servers_list": rows[:100],
-        "note": "measured only: nothing is hidden or recounted yet",
+        "note": "servers with both signs are counted at Steam's figure (inflated_count); nothing is hidden",
     }
 
 
 def compact(cur, now: dt.datetime | None = None) -> dict:
     """For the status line: the counts and the five biggest IPs."""
     r = report(cur, now)
+    cur.execute("SELECT count(*) FROM servers WHERE inflated_count")
     return {k: r[k] for k in ("servers", "own_over_steam", "queue_equals_players", "both", "players_claimed_avg")} | {
+        "counted_at_steam": cur.fetchone()[0],
         "top_ips": [[g["ip"], g["servers"], g["own_avg_total"], g["both_signs"]] for g in r["by_ip"][:5]]}
+
+
+def flagged(cur) -> set[int]:
+    cur.execute("SELECT id FROM servers WHERE inflated_count")
+    return {r[0] for r in cur.fetchall()}
+
+
+def apply(conn, now: dt.datetime | None = None) -> dict:
+    """Mark servers showing both signs, unmark the rest; re-mark a newly marked server's checks."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    with conn.cursor() as cur:
+        rows = find(cur, now)
+        both = {r["id"] for r in rows if r["own_over_steam"] and r["queue_equals_players"]}
+        before = flagged(cur)
+        new, gone = sorted(both - before), sorted(before - both)
+        rechecked = 0
+        if new:
+            cur.execute("UPDATE servers SET inflated_count = true WHERE id = ANY(%s)", (new,))
+            cur.execute("""UPDATE player_checks SET list_verdict = 'inflated'
+                           WHERE server_id = ANY(%s) AND list_verdict = 'confirmed'
+                             AND checked_at > %s - make_interval(days => %s)""", (new, now, BUSY_WINDOW_DAYS))
+            rechecked = cur.rowcount
+        if gone:
+            cur.execute("UPDATE servers SET inflated_count = false WHERE id = ANY(%s)", (gone,))
+    conn.commit()
+    out = {"counted_at_steam": len(both), "newly_marked": len(new), "unmarked": len(gone),
+           "checks_recounted": rechecked}
+    if new or gone:
+        log.info("Inflated player counts: %s", out)
+    return out

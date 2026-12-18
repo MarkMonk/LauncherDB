@@ -1585,3 +1585,60 @@ def test_suspect_counts(conn):
     assert rep["by_ip"][0] == {"ip": "10.50.0.1", "network": None, "country": None, "servers": 2,
                                "own_avg_total": 160.0, "both_signs": 2, "example": "RU boosted 0"}
     assert small["top_ips"][0] == ["10.50.0.1", 2, 160.0, 2] and small["servers"] == 3
+
+
+def test_inflated_counts_use_steams_figure(conn):
+    from launcherdb import a2s, playerlist, steam, suspect_counts
+    from launcherdb.scan import Result, _write_results
+    now = dt.datetime(2026, 12, 18, 12, 0, tzinfo=dt.timezone.utc)
+    with conn.cursor() as cur:
+        ids = []
+        for i in range(2):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, current_name)
+                           VALUES ('dayz', '10.60.0.1', %s, now(), now(), %s) RETURNING id""",
+                        (27016 + 10 * i, f"Boosted {i}"))
+            ids.append(cur.fetchone()[0])
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, current_name)
+                       VALUES ('dayz', '10.60.0.2', 27016, now(), now(), 'Only high') RETURNING id""")
+        high_only = cur.fetchone()[0]                  # own count far above Steam's, but no queue sign
+        for h in range(2, 50, 4):
+            t = now - dt.timedelta(hours=h)
+            for sid in ids:
+                cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online,
+                                                          queue, list_verdict) VALUES (%s, %s, 0, 80, true, 80, 'confirmed')""",
+                            (sid, t))
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online,
+                                                      queue, list_verdict) VALUES (%s, %s, 0, 40, true, 0, 'confirmed')""",
+                        (high_only, t))
+    conn.commit()
+
+    r = suspect_counts.apply(conn, now)
+    assert r == {"counted_at_steam": 2, "newly_marked": 2, "unmarked": 0, "checks_recounted": 24}
+    with conn.cursor() as cur:
+        assert suspect_counts.flagged(cur) == set(ids)
+        cur.execute("SELECT count(*) FROM player_checks WHERE list_verdict = 'confirmed'")
+        assert cur.fetchone()[0] == 12                 # only the server with one sign keeps its verdicts
+    assert suspect_counts.apply(conn, now)["newly_marked"] == 0     # nothing changes on a second run
+
+    # a new check of a marked server is stored as 'inflated' and counted at Steam's figure
+    listed = steam.ListedServer("10.60.0.1", 27016, 2302, None, "Boosted 0", "chernarusplus", "1.29", 0, 100,
+                                "battleye,lqs80")
+    info = a2s.ServerInfo("Boosted 0", "chernarusplus", "dayz", "DayZ", 0, 80, 100, 0, "d", "l",
+                          False, True, "1.29", game_port=2302, keywords="battleye,lqs80")
+    plist = playerlist.ListSummary(count=80, named=80, zero_time=0, same_time=2)
+    res = Result(listed, info, plist=plist)
+    assert res.list_verdict == "confirmed"           # the list alone would vouch for 80
+    _write_results(conn, [res], now, with_mods=False)
+    assert res.inflated and res.list_verdict == "inflated"
+    with conn.cursor() as cur:
+        cur.execute("SELECT list_verdict FROM player_checks WHERE server_id = %s AND checked_at = %s", (ids[0], now))
+        assert cur.fetchone()[0] == "inflated"
+    assert playerlist.honest_count(80, 0, "inflated") == 0
+
+    # the signs go away: unmarked
+    with conn.cursor() as cur:
+        cur.execute("UPDATE player_checks SET queue = 0 WHERE server_id = ANY(%s)", (ids,))
+    conn.commit()
+    assert suspect_counts.apply(conn, now)["unmarked"] == 2
+    with conn.cursor() as cur:
+        assert suspect_counts.flagged(cur) == set()
