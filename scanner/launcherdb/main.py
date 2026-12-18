@@ -180,9 +180,9 @@ def serve() -> None:
         delay = dt.timedelta(minutes=config.STARTUP_IMPORTS_DELAY_MIN)   # spaced per game (config)
         sched.add_job(_imports, "date", run_date=dt.datetime.now(dt.timezone.utc) + delay,
                       id="startup-imports")
-    if config.IS_DAYZ:   # one-off look at Conan Exiles (probe.py); does nothing once done
+    if config.IS_DAYZ:   # one-off look at Conan Exiles under the dedicated-server app id (probe.py; 440900 listed only 2); does nothing once done
         from . import probe
-        sched.add_job(probe.run_once, "date", args=[440900, "Conan Exiles"], id="probe-conan",
+        sched.add_job(probe.run_once, "date", args=[443030, "Conan Exiles Dedicated"], id="probe-conan-ds",
                       run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3))
     if config.RUN_FULL_SCAN_ON_START and not _full_scan_done_today():
         sched.add_job(_run, "date", run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5),
