@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, ip_farms, maps, names,
+from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, ip_farms, maps, names, pz,
                networks,
                playerlist, rdap, restarts, rust_tags, scum, scum_master, sdtd, steam, totals, current, mod_versions, busy,
                mod_report, suspect_counts)
@@ -55,6 +55,8 @@ def parse_tags(raw: str | None, name: str | None, settings: dict | None = None):
         return scum.parse(settings, raw, name)
     if config.IS_SDTD:
         return sdtd.parse(settings) if settings else None
+    if config.IS_PZ:
+        return pz.parse(settings, raw, name)
     if not raw:
         return None
     return dayz_tags.parse(raw) if config.IS_DAYZ else rust_tags.parse(raw, name)
@@ -128,6 +130,8 @@ async def _query_server(res: Result, want_rules: bool | str, players: str | None
         return
     if config.IS_RUST:
         uncap_rust_counts(res.info)
+    if config.IS_PZ:   # A2S's version field always says 1.0.0.0; the build is in the keywords
+        res.info.version = pz.build_of(res.info.keywords) or res.info.version
     suspect = res.info.players > (s.players or 0) + config.INFLATION_MARGIN
     occupied = suspect or res.info.players > 0 or (s.players or 0) > 0
     if not res.farm and (players == "all" or (players == "occupied" and occupied)):
@@ -141,7 +145,7 @@ async def _query_server(res: Result, want_rules: bool | str, players: str | None
     try:
         raw = await _retry(lambda: a2s.query_rules(s.ip, s.query_port, t), config.QUERY_RETRIES)
         if config.WANTS_SETTINGS:
-            res.settings = sdtd.decode(raw)
+            res.settings = pz.decode(raw) if config.IS_PZ else sdtd.decode(raw)
             return
         decoded = dayz_rules.decode(raw)
         mods = [m for m in decoded.mods if m.workshop_id > 0 and not m.dlc]
@@ -249,6 +253,12 @@ def analyse(conn) -> None:
 async def _list_servers(client: httpx.AsyncClient):
     """Steam list split into real listings and farms, plus Result objects for both."""
     listed_all = await steam.get_server_list(client)
+    if config.IS_PZ:   # friends' games (hidden, or run from a player's own game) are left out
+        n = len(listed_all)
+        listed_all = [dataclasses.replace(s, version=pz.build_of(s.gametype) or s.version)
+                      for s in listed_all if pz.keep_listing(s.gametype)]
+        log.info("Project Zomboid: %d of %d listings are public dedicated servers "
+                 "(hidden or player-hosted left out)", len(listed_all), n)
     real, farm_map = farms.split(listed_all)
     excluded = [s for s in real if farms.script_of(s.name) in config.EXCLUDE_NAME_SCRIPTS]
     if excluded:

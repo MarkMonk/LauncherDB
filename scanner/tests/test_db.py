@@ -1642,3 +1642,30 @@ def test_inflated_counts_use_steams_figure(conn):
     assert suspect_counts.apply(conn, now)["unmarked"] == 2
     with conn.cursor() as cur:
         assert suspect_counts.flagged(cur) == set()
+
+
+def test_pz_round_trip(conn, monkeypatch):
+    from launcherdb import a2s, config, current, steam
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "GAME", "pz")
+    monkeypatch.setattr(config, "IS_DAYZ", False)
+    monkeypatch.setattr(config, "IS_PZ", True)
+    monkeypatch.setattr(config, "WANTS_SETTINGS", True)
+    now = dt.datetime(2026, 12, 18, 16, 0, tzinfo=dt.timezone.utc)
+    ls = steam.ListedServer("10.70.0.1", 16261, 16261, None, "Knox Survivors | discord.gg/knox", "muldraugh, ky",
+                            "42.23.0", 14, 32, ";modded;pvp;VERSION:42.23.0")
+    info = a2s.ServerInfo("Knox Survivors | discord.gg/knox", "Muldraugh, KY", "zomboid", "Project Zomboid", 108600,
+                          14, 32, 0, "d", "l", False, True, "42.23.0", game_port=16261,
+                          keywords=";modded;pvp;VERSION:42.23.0")
+    res = Result(ls, info, settings={"modCount": "2", "mods": "TchernoLib;ElyonLib", "lastWipe": "1796781212",
+                                     "open": "1", "public": "1"})
+    _write_results(conn, [res], now, with_mods=False)
+    # a light check later: keywords only, no rules
+    _write_results(conn, [Result(ls, info)], now + dt.timedelta(hours=2), with_mods=False)
+    with conn.cursor() as cur:
+        cur.execute("SELECT tags, settings->>'mods', wiped_at, version, map, is_official FROM servers")
+        tags, mods, wiped, version, map_, official = cur.fetchone()
+    assert tags == ["build:42.23.0", "b42", "pvp", "modded"] and mods == "TchernoLib;ElyonLib"
+    assert wiped == dt.datetime.fromtimestamp(1796781212, dt.timezone.utc) and version == "42.23.0"
+    assert map_ == "muldraugh, ky" and official is False
+    assert current.refresh(conn) == 1

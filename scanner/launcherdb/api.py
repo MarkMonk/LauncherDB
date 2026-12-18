@@ -13,7 +13,8 @@ api_usage every minute. Answers carry an ETag; send it back in If-None-Match to 
 304 when nothing changed (the data changes once per check, every 2 hours).
 
 Data comes from server_current (rebuilt after every check), check_totals and the daily
-tables of each game's schema (DayZ: public, Rust: rust, 7 Days to Die: sdtd, SCUM: scum).
+tables of each game's schema (DayZ: public, Rust: rust, 7 Days to Die: sdtd, SCUM: scum,
+Project Zomboid: pz).
 
 Answers that contain IPinfo Lite data (country, hosting) carry an "attribution" field: IPinfo
 Lite is CC BY-SA 4.0 and needs the credit "IP address data powered by IPinfo". BattleMetrics

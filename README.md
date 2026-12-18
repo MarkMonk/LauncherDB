@@ -190,6 +190,14 @@ is in every status line. Rule since 18 Dec 2026: a server showing **both** signs
 `list_verdict = 'inflated'`, and its last 14 days are re-marked). Nothing is hidden, and a server
 that stops showing both signs counts normally again.
 
+**Project Zomboid (`pz.py`, schema `pz`, service `scanner-pz`).** Steam lists 17,000+ Project
+Zomboid servers, nearly all friends' games tagged `hidden` or `hosted` (run from a player's own
+game); only public dedicated servers are kept. Build, PvP, modded and whitelist come from the
+A2S keywords every check (A2S's version field always says 1.0.0.0); the daily full scan reads
+A2S_RULES: mod count and internal mod names (not Workshop IDs), last wipe (exact), open/public,
+and the description (markup removed; Discord links picked up). Checks at :52 on odd hours,
+imports at :28 every 4 hours from 02:28, full scan 10:12 (UTC).
+
 **Busy hours (`busy.py`).** Once a day each server gets its typical player count per 2-hour slot of
 the day (UTC, 12 values; median of our own checks over 14 days, slots with under 3 checks empty):
 `servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server

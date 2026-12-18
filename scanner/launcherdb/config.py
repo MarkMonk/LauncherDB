@@ -25,6 +25,7 @@ GAMES = {
     "rust": {"name": "Rust", "app_id": 252490, "schema": "rust", "battlemetrics": "rust"},
     "7dtd": {"name": "7 Days to Die", "app_id": 251570, "schema": "sdtd", "battlemetrics": "7dtd"},
     "scum": {"name": "SCUM", "app_id": 513710, "schema": "scum", "battlemetrics": "scum"},
+    "pz": {"name": "Project Zomboid", "app_id": 108600, "schema": "pz", "battlemetrics": "zomboid"},
 }
 GAME = os.environ.get("GAME", "dayz").strip().lower()
 if GAME not in GAMES:
@@ -36,7 +37,8 @@ IS_DAYZ = GAME == "dayz"   # Workshop mods, DZSA, A2S_RULES mod lists, DayZ tags
 IS_RUST = GAME == "rust"   # keyword tags, uncapped player counts from cp/mp
 IS_SDTD = GAME == "7dtd"   # server settings from A2S_RULES (see sdtd.py)
 IS_SCUM = GAME == "scum"   # official servers by name, tags from names, A2S_RULES kept (see scum.py)
-WANTS_SETTINGS = IS_SDTD or IS_SCUM   # servers.settings: A2S_RULES (7DTD), the master record (SCUM)
+IS_PZ = GAME == "pz"       # public dedicated servers only; tags from keywords, settings from A2S_RULES (pz.py)
+WANTS_SETTINGS = IS_SDTD or IS_SCUM or IS_PZ   # servers.settings: A2S_RULES (7DTD), the master record (SCUM)
 # SCUM's own server list (see scum_master.py): proxies tried in order, host:port.
 SCUM_MASTER_SERVERS = [x.strip() for x in os.environ.get(
     "SCUM_MASTER_SERVERS",
@@ -78,7 +80,7 @@ WORKSHOP_BUSY_REFRESH_HOURS = _float("WORKSHOP_BUSY_REFRESH_HOURS", 1.75)
 
 # Start-up history imports, spaced per game so that after a deploy the scanners don't all query
 # BattleMetrics at once (its rate limit made requests fail). Minutes after start-up.
-_STARTUP_IMPORT_MIN = {"dayz": 2, "rust": 7, "7dtd": 12, "scum": 17}
+_STARTUP_IMPORT_MIN = {"dayz": 2, "rust": 7, "7dtd": 12, "scum": 17, "pz": 22}
 STARTUP_IMPORTS_DELAY_MIN = float(os.environ.get("STARTUP_IMPORTS_DELAY_MIN", _STARTUP_IMPORT_MIN.get(GAME, 2)))
 
 # Schedules (cron syntax, UTC).
