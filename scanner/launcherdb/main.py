@@ -180,6 +180,10 @@ def serve() -> None:
         delay = dt.timedelta(minutes=config.STARTUP_IMPORTS_DELAY_MIN)   # spaced per game (config)
         sched.add_job(_imports, "date", run_date=dt.datetime.now(dt.timezone.utc) + delay,
                       id="startup-imports")
+    if config.IS_DAYZ:   # one-off look at Project Zomboid (probe.py); does nothing once done
+        from . import probe
+        sched.add_job(probe.run_once, "date", args=[108600, "Project Zomboid"], id="probe-pz",
+                      run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3))
     if config.RUN_FULL_SCAN_ON_START and not _full_scan_done_today():
         sched.add_job(_run, "date", run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5),
                       args=["full"], id="startup-full")
