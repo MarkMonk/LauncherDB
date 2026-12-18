@@ -1669,3 +1669,29 @@ def test_pz_round_trip(conn, monkeypatch):
     assert wiped == dt.datetime.fromtimestamp(1796781212, dt.timezone.utc) and version == "42.23.0"
     assert map_ == "muldraugh, ky" and official is False
     assert current.refresh(conn) == 1
+
+
+def test_list_guard(conn):
+    import pytest
+    from launcherdb import list_guard, steam
+    assert steam._capped(9998) and steam._capped(9800) and not steam._capped(9700)
+    now = dt.datetime.now(dt.timezone.utc)
+    h = dt.timedelta(hours=1)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM scan_runs")
+        for i, n in enumerate([13500, 13600, 13400, 13700]):
+            cur.execute("""INSERT INTO scan_runs (kind, started_at, finished_at, servers_listed)
+                           VALUES ('light', %s, %s, %s)""", (now - (10 - 2 * i) * h, now - (10 - 2 * i) * h, n))
+    conn.commit()
+    list_guard.check(conn, "light", 12000)           # normal wobble: fine
+    list_guard.check(conn, "full", 3000)             # no full-scan history: not judged
+    with pytest.raises(list_guard.IncompleteList) as e:
+        list_guard.check(conn, "light", 5301)        # the 18 Dec case
+    assert str(e.value).startswith(list_guard.ERROR_PREFIX) and "13550" in str(e.value)
+    with conn.cursor() as cur:                       # three refused in a row: accept the drop
+        for i in range(3):
+            cur.execute("""INSERT INTO scan_runs (kind, started_at, finished_at, error)
+                           VALUES ('light', %s, %s, %s)""", (now - (1.5 - 0.5 * i) * h, now - (1.5 - 0.5 * i) * h,
+                                                            str(e.value)))
+    conn.commit()
+    list_guard.check(conn, "light", 5301)

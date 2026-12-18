@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, ip_farms, maps, names, pz,
+from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, ip_farms, list_guard, maps, names, pz,
                networks,
                playerlist, rdap, restarts, rust_tags, scum, scum_master, sdtd, steam, totals, current, mod_versions, busy,
                mod_report, suspect_counts)
@@ -340,6 +340,7 @@ async def full_scan() -> None:
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
             listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
+            list_guard.check(conn, "full", len(listed))
             await _paced(results + samples, lambda r: _query_server(r, want_rules=True, players="all"),
                          0 if config.IS_SCUM else config.QUERY_RATE, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
@@ -419,6 +420,7 @@ async def light_check() -> None:
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
             listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
+            list_guard.check(conn, "light", len(listed))
             rules = "occupied" if config.IS_DAYZ and config.LIGHT_MOD_LISTS else False
             await _paced(results + samples, lambda r: _query_server(r, want_rules=rules, players="occupied"),
                          0 if config.IS_SCUM else config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)

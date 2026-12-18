@@ -122,9 +122,14 @@ def _plan() -> tuple[list[str], list[tuple[str, str]]]:
     return [], GENERIC_SPLITS
 
 
+CAP_SHARE = 0.98   # a reply this close to the limit is treated as cut off
+
+
 def _capped(n: int) -> bool:
-    # Steam stops at ~10,000 per request whatever `limit` says (it returned 9,999).
-    return n >= min(config.STEAM_LIST_LIMIT, 10000) - 1
+    # Steam stops at ~10,000 per request whatever `limit` says, and the cut-off point
+    # wobbles: it has returned 10,000, 9,999 and 9,998 (18 Dec, which hid 8,000 DayZ
+    # servers). Anything within 2% of the limit gets split.
+    return n >= int(min(config.STEAM_LIST_LIMIT, 10000) * CAP_SHARE)
 
 
 def _describe(rows: list[dict]) -> str:
