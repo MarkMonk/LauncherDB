@@ -1695,3 +1695,19 @@ def test_list_guard(conn):
                                                             str(e.value)))
     conn.commit()
     list_guard.check(conn, "light", 5301)
+
+
+def test_list_health(conn):
+    from launcherdb import status
+    now = dt.datetime(2026, 12, 18, 19, 0, tzinfo=dt.timezone.utc)
+    h = dt.timedelta(hours=1)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM scan_runs")
+        for start, listed, farm, err in [(now - 4 * h, 13500, 4700, None),
+                                         (now - 2.4 * h, None, None, "list incomplete: 5301 servers listed, usually 13500"),
+                                         (now - 0.4 * h, 13629, 175813, None)]:
+            cur.execute("""INSERT INTO scan_runs (kind, started_at, finished_at, servers_listed, farm_listings, error)
+                           VALUES ('light', %s, %s, %s, %s, %s)""", (start, start, listed, farm, err))
+        d = status.list_health(cur, now)
+    assert d["refused"] == 1 and d["servers_listed"] == [13500, 13629] and d["farm_listings"] == [4700, 175813]
+    assert d["recent"][1] == ["16:36", "l", None, None, "refused"]

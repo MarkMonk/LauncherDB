@@ -586,6 +586,26 @@ def last_24h(cur, now: dt.datetime | None = None) -> dict:
     return out
 
 
+def list_health(cur, now: dt.datetime | None = None) -> dict:
+    """How complete Steam's server list looked in each check of the last 24 hours: servers kept,
+    farm listings, and checks refused as incomplete (list_guard.py). A farm wave pushes Steam's
+    replies to their cap; this is where a list that came back short shows up."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    runs = _rows(cur, """
+        SELECT kind, started_at, servers_listed, farm_listings, steam_listings, error
+        FROM scan_runs WHERE kind IN ('light', 'full') AND finished_at IS NOT NULL
+          AND started_at > %s - interval '24 hours' ORDER BY started_at""", (now,))
+    ok = [r for r in runs if not r["error"] and r["servers_listed"] is not None]
+    out = {"refused": sum(1 for r in runs if (r["error"] or "").startswith("list incomplete"))}
+    for key in ("servers_listed", "farm_listings", "steam_listings"):
+        vals = [r[key] for r in ok if r[key] is not None]
+        if vals:
+            out[key] = [min(vals), max(vals)]
+    out["recent"] = [[r["started_at"].strftime("%H:%M"), r["kind"][0], r["servers_listed"],
+                      r["farm_listings"], "refused" if r["error"] else "ok"] for r in runs][-6:]
+    return out
+
+
 def summary() -> dict:
     """The short version: totals, the latest check, the latest runs and storage."""
     conn = db.connect()
@@ -609,6 +629,11 @@ def summary() -> dict:
                 SELECT id, kind, started_at, finished_at, servers_listed, servers_answered, error
                 FROM scan_runs ORDER BY id DESC LIMIT 3""")
             s["last_24h"] = last_24h(cur)
+            try:
+                s["list_health"] = list_health(cur)
+            except Exception:  # noqa: BLE001
+                conn.rollback()
+                log.exception("List health failed")
             try:   # servers whose own player count looks inflated (suspect_counts.py), measured only
                 from . import suspect_counts
                 s["suspect_counts"] = suspect_counts.compact(cur)
