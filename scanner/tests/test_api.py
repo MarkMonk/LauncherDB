@@ -322,6 +322,7 @@ def test_pz_launcher_feed(client):
         db.init_schema(c)
         with c.cursor() as cur:
             cur.execute("DELETE FROM server_current")
+            cur.execute("DELETE FROM servers WHERE ip << '10.8.8.0/24'")   # earlier runs of this test
             for i, (name, players, tags, trust, online, settings, pw) in enumerate([
                 ("Knox Survivors | PvE | discord.gg/knox", 14,
                  ["build:42.13.1", "b42", "pve", "modded", "whitelist"], 90, True, '{"modCount": "12"}', False),
