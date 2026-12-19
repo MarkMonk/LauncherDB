@@ -368,3 +368,57 @@ def test_pz_launcher_feed(client):
                          "wipeDate", "restartEveryMin", "discord", "lastPopulated", "tags"}
     assert "mods" not in knox and "description" not in knox
     assert client.get("/v1/servers?game=pz", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+
+
+def test_asa_launcher_feed(client):
+    import json
+
+    from launcherdb import api, config, db
+    config.DB_SCHEMA = "asa"
+    try:
+        c = db.connect()
+        db.init_schema(c)
+        with c.cursor() as cur:
+            cur.execute("DELETE FROM server_current")
+            cur.execute("DELETE FROM servers WHERE ip << '10.7.7.0/24'")
+            rows = [
+                ("EU-PVE-Dragontopia6600", "Dragontopia", 70, True, False, 100, True,
+                 {"official": "1", "pve": "1", "battleye": "1", "platforms": "PC+PS5+XSX", "day": "63",
+                  "mod_count": "0"}, ["official", "pve", "crossplay", "vanilla", "battleye"]),
+                ("SquirtleArk.com PVE+ | discord.gg/squirtle", "Ragnarok", 40, False, False, 90, True,
+                 {"official": "0", "pve": "1", "platforms": "PC", "cluster": "sq1", "mod_ids": "947033,935408",
+                  "mod_count": "2"}, ["community", "pve", "pc-only", "modded", "cluster"]),
+                ("Private rental", "The Island", 3, False, True, 80, True, {"official": "0"}, ["community"]),
+                ("Gone", "The Island", 0, False, False, 90, False, {"official": "0"}, ["community"]),
+            ]
+            for i, (name, map_, players, official, pw, trust, online, settings, tags) in enumerate(rows):
+                cur.execute("""INSERT INTO servers (game, ip, query_port, game_port, first_seen, last_seen, current_name)
+                               VALUES ('asa', %s, 7777, 7777, now(), now(), %s) RETURNING id""",
+                            (f"10.7.7.{i + 1}", name))
+                sid = cur.fetchone()[0]
+                cur.execute("""INSERT INTO server_current (server_id, checked_at, name, ip, game_port, query_port, map,
+                                   online, players, max_players, version, password, official, tags, trust_score,
+                                   country, settings, rtt_ms, discord)
+                               VALUES (%s, now(), %s, %s, 7777, 7777, %s, %s, %s, 70, '103.5', %s, %s, %s, %s,
+                                       'DE', %s, 40, %s)""",
+                            (sid, name, f"10.7.7.{i + 1}", map_, online, players, pw, official, tags, trust,
+                             json.dumps(settings), "discord.gg/squirtle" if i == 1 else None))
+        c.commit()
+        c.close()
+    finally:
+        config.DB_SCHEMA = "public"
+    api._feeds["asa"]["at"] = 0
+
+    r = client.get("/v1/servers?game=asa")
+    assert r.status_code == 200 and "max-age=60" in r.headers["cache-control"]
+    doc = json.loads(r.content)
+    assert doc["game"] == "asa" and [s["name"] for s in doc["servers"]] == [
+        "EU-PVE-Dragontopia6600", "SquirtleArk.com PVE+ | discord.gg/squirtle", "Private rental"]
+    off, sq, rental = doc["servers"]
+    assert off["official"] is True and off["pve"] is True and off["battleye"] is True and off["day"] == 63
+    assert off["platforms"] == ["PC", "PS5", "XSX"] and off["modIds"] == [] and off["clusterId"] is None
+    assert off["address"] == "10.7.7.1:7777" and off["map"] == "Dragontopia" and off["region"] == "eu"
+    assert sq["official"] is False and sq["modIds"] == ["947033", "935408"] and sq["clusterId"] == "sq1"
+    assert sq["battleye"] is None and sq["discord"] == {"code": "squirtle", "name": None}
+    assert rental["passwordProtected"] is True and rental["pve"] is None and rental["platforms"] == []
+    assert client.get("/v1/servers?game=asa", headers={"If-None-Match": r.headers["etag"]}).status_code == 304

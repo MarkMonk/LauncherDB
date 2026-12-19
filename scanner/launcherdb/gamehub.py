@@ -291,3 +291,61 @@ def pz_out(r: dict) -> dict:
 def build_pz(servers: list[dict], now: dt.datetime, attribution: dict) -> dict:
     return {"game": "pz", "generatedAt": _ms(now), "servers": [pz_out(r) for r in servers],
             "source": "LauncherDB", "attribution": attribution}
+
+
+# ARK: Survival Ascended: official servers and Nitrado-hosted community servers (asa.py).
+# Launchers can't query ARK servers by address (they're on Epic Online Services), so the feed
+# carries everything the lists give, mod IDs (CurseForge) included.
+ASA_SQL = """
+SELECT c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c.map, c.players, c.max_players,
+       c.version, c.country, c.password, c.official, c.tags, c.trust_score, c.rtt_ms, c.last_populated,
+       c.typical_players, c.discord, c.settings->>'platforms' AS platforms, c.settings->>'cluster' AS cluster,
+       c.settings->>'day' AS day, c.settings->>'mod_ids' AS mod_ids, c.settings->>'pve' AS pve,
+       c.settings->>'battleye' AS battleye,
+       d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
+       d.online AS discord_online, d.status AS discord_status
+FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
+WHERE c.online AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
+ORDER BY c.players DESC NULLS LAST, c.server_id
+"""
+
+
+def _bit(v) -> bool | None:
+    return True if v == "1" else False if v == "0" else None
+
+
+def asa_out(r: dict) -> dict:
+    mods = [m for m in (r.get("mod_ids") or "").split(",") if m]
+    day = r.get("day")
+    out = {
+        "id": r["server_id"],
+        "address": f"{r['ip']}:{r['game_port'] or r['query_port']}",
+        "name": r["name"],
+        "map": r["map"],
+        "players": r["players"] or 0,
+        "maxPlayers": r["max_players"] or 0,
+        "version": r["version"],
+        "country": r["country"],
+        "region": region(r["country"], r["rtt_ms"]),
+        "official": bool(r["official"]),
+        "pve": _bit(r.get("pve")),
+        "passwordProtected": r["password"],
+        "battleye": _bit(r.get("battleye")),
+        "platforms": [p for p in (r.get("platforms") or "").split("+") if p],
+        "clusterId": r.get("cluster") or None,
+        "day": int(day) if day and day.isdigit() else None,
+        "modIds": mods,
+        "trust": r["trust_score"],
+        "discord": discord_out(r),
+        "lastPopulated": _ms(r["last_populated"]),
+        "tags": r["tags"] or [],
+    }
+    if r.get("typical_players"):
+        out["typicalPlayers"] = r["typical_players"]
+        out["busiestHourUtc"] = busy.busiest_hour_utc(r["typical_players"])
+    return out
+
+
+def build_asa(servers: list[dict], now: dt.datetime, attribution: dict) -> dict:
+    return {"game": "asa", "generatedAt": _ms(now), "servers": [asa_out(r) for r in servers],
+            "source": "LauncherDB", "attribution": attribution}

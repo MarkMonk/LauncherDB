@@ -416,7 +416,7 @@ _reports: dict[str, deque] = defaultdict(deque)
 _feed_lock = threading.Lock()
 
 
-FEED_GAMES = ("dayz", "scum", "pz")
+FEED_GAMES = ("dayz", "scum", "pz", "asa")
 _feeds: dict[str, dict] = {g: {"at": 0.0, "body": b"", "etag": ""} for g in FEED_GAMES}
 
 
@@ -433,6 +433,9 @@ def _feed_body(game: str = "dayz") -> tuple[bytes, str]:
         elif game == "pz":
             servers = _rows("pz", gamehub.PZ_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
             doc = gamehub.build_pz(servers, now, ATTRIBUTION)
+        elif game == "asa":
+            servers = _rows("asa", gamehub.ASA_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
+            doc = gamehub.build_asa(servers, now, ATTRIBUTION)
         else:
             servers = _rows("dayz", gamehub.SERVERS_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
             ids = sorted({m for r in servers for m in (r["mod_ids"] or [])})
@@ -444,7 +447,7 @@ def _feed_body(game: str = "dayz") -> tuple[bytes, str]:
         return body, etag
 
 
-@app.get("/v1/servers", tags=["launcher"], summary="Servers for launchers (GameHub format): DayZ, SCUM or Project Zomboid")
+@app.get("/v1/servers", tags=["launcher"], summary="Servers for launchers (GameHub format): DayZ, SCUM, Project Zomboid or ARK: Survival Ascended")
 def launcher_servers(request: Request, game: str = "dayz"):
     """Every visible server in the GameHub launcher's format. No key needed; built once a
     minute and cached by Cloudflare (ETag / 304 supported).
@@ -455,6 +458,10 @@ def launcher_servers(request: Request, game: str = "dayz"):
     - `game=pz`: Project Zomboid public dedicated servers (hidden and player-hosted left out):
       address, query port, map, build, PvP, modded, whitelist, mod count, trust, wipe date, Discord.
       Mod names and the description aren't included: read them from the server (A2S_RULES).
+    - `game=asa`: ARK: Survival Ascended official servers and Nitrado-hosted community servers
+      (empty password-protected rentals left out): map, build, official, PvE, password, BattlEye,
+      platforms, cluster, in-game day, CurseForge mod IDs. ARK servers can't be queried by
+      address, so this is all a launcher gets; other hosts' servers aren't covered.
 
     Fields: see launcherdb/gamehub.py."""
     game = (game or "dayz").strip().lower()
