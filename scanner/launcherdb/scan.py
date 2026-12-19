@@ -13,7 +13,7 @@ import httpx
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, ip_farms, list_guard, maps, names, pz,
                networks,
                playerlist, rdap, restarts, rust_tags, scum, scum_master, asa, sdtd, steam, totals, current, mod_versions, busy,
-               mod_report, suspect_counts)
+               mod_report, mod_usage, suspect_counts)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -227,6 +227,13 @@ def after_check(conn, checked_at: dt.datetime) -> None:
         except Exception:  # noqa: BLE001
             conn.rollback()
             log.exception("Mod report failed")
+    if config.IS_ASA or config.IS_PZ:
+        try:   # daily mod usage from our own mod history (mod_usage.py)
+            if mod_usage.due(conn, checked_at):
+                mod_usage.run_and_log(conn, checked_at)
+        except Exception:  # noqa: BLE001
+            conn.rollback()
+            log.exception("Mod usage report failed")
     try:
         n = current.refresh(conn, checked_at)
         log.info("Current state rebuilt for the API: %d servers", n)
@@ -341,6 +348,10 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
             )
             if with_mods and r.mods is not None:
                 db.record_mods(cur, sid, now, r.mods, r.mods_source, r.mod_hashes, r.dlcs)
+            elif config.IS_ASA or config.IS_PZ:   # mod history from the list entry / A2S_RULES
+                mods = (asa.mod_list if config.IS_ASA else pz.mod_list)(r.settings)
+                if mods is not None:
+                    db.record_mods(cur, sid, now, mods, "list" if config.IS_ASA else "rules")
     conn.commit()
 
 

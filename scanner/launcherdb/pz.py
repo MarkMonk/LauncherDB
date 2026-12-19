@@ -24,6 +24,8 @@ settings (modCount, mods). No official servers exist.
 """
 from __future__ import annotations
 
+import hashlib
+
 import datetime as dt
 import re
 from dataclasses import dataclass, field
@@ -150,3 +152,28 @@ def parse(settings: dict[str, str] | None, raw: str | None, name: str | None) ->
         tags.append("whitelist")
     t.tags = tags
     return t
+
+
+def mod_key(name: str) -> int:
+    """A stable number for an internal mod name. Servers report internal names, not Workshop
+    IDs, so the mod history (server_mods, keyed by number) stores this; the name itself goes in
+    mods.name_on_servers. 12 digits, under db.MAX_WORKSHOP_ID; collisions are negligible."""
+    h = int.from_bytes(hashlib.blake2b(name.strip().lower().encode(), digest_size=8).digest(), "big")
+    return h % (10**12 - 1) + 1
+
+
+def mod_list(settings: dict | None) -> list[tuple[int, str]] | None:
+    """A server's mods for the mod history, from A2S_RULES (daily full scan). None when the
+    rules weren't read (light checks) or the list is missing although mods are counted."""
+    if not settings:
+        return None
+    names = [m.strip() for m in (settings.get("mods") or "").split(";") if m.strip()]
+    if not names and (settings.get("modCount") or "0") != "0":
+        return None
+    seen, out = set(), []
+    for n in names:
+        k = mod_key(n)
+        if k not in seen:
+            seen.add(k)
+            out.append((k, n))
+    return out

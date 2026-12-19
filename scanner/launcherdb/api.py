@@ -44,7 +44,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import busy, config, gamehub, mod_report, mod_versions, restarts, suspect_counts
+from . import busy, config, gamehub, mod_report, mod_usage, mod_versions, restarts, suspect_counts
 
 log = logging.getLogger(__name__)
 
@@ -775,11 +775,31 @@ def stats_history(request: Request, game: str, key: Key = Depends(require_key),
     return answer(request, build)
 
 
+MOD_GAMES = ("dayz", "asa", "pz")   # games whose servers report mod lists (see mod_usage.py)
+
+
 def _dayz_only(game: str) -> str:
     g = _game(game)
     if config.GAMES[g]["schema"] != "public":
         raise HTTPException(404, "Mods are tracked for DayZ only")
     return g
+
+
+def _mod_game(game: str) -> str:
+    g = _game(game)
+    if g not in MOD_GAMES:
+        raise HTTPException(404, "Mods are tracked for DayZ, ARK: Survival Ascended and Project Zomboid only")
+    return g
+
+
+def _mod_links(g: str, mod_id: int) -> dict:
+    """DayZ: Steam Workshop. ARK: the id is a CurseForge project ID (names not looked up yet).
+    Zomboid: servers report internal names only; the id is our own key for the name."""
+    if g == "dayz":
+        return {"workshop_url": f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_id}"}
+    if g == "asa":
+        return {"curseforge_id": mod_id}
+    return {"internal_name_key": True}
 
 
 MOD_SORTS = {"servers": "servers DESC, players DESC", "players": "players DESC, servers DESC",
@@ -790,7 +810,7 @@ MOD_SORTS = {"servers": "servers DESC, players DESC", "players": "players DESC, 
 def mods(request: Request, game: str, key: Key = Depends(require_key),
          search: str | None = None, sort: str = Query("servers", description=", ".join(MOD_SORTS)),
          limit: int = Query(100, ge=1, le=MAX_LIMIT), offset: int = Query(0, ge=0)):
-    g = _dayz_only(game)
+    g = _mod_game(game)
     if sort not in MOD_SORTS:
         raise HTTPException(400, f"sort must be one of: {', '.join(MOD_SORTS)}")
 
@@ -811,14 +831,14 @@ def mods(request: Request, game: str, key: Key = Depends(require_key),
         total = rows[0]["total"] if rows else 0
         for r in rows:
             r.pop("total", None)
-            r["workshop_url"] = f"https://steamcommunity.com/sharedfiles/filedetails/?id={r['id']}"
+            r.update(_mod_links(g, r["id"]))
         return {"game": g, "total": total, "limit": limit, "offset": offset, "mods": rows}
     return answer(request, build)
 
 
 @app.get("/v1/{game}/mods/{mod_id}", tags=["mods"])
 def mod(request: Request, game: str, mod_id: int, key: Key = Depends(require_key)):
-    g = _dayz_only(game)
+    g = _mod_game(game)
 
     def build():
         m = _one(g, """SELECT workshop_id AS id, coalesce(title, name_on_servers) AS title, author_steam_id,
@@ -827,7 +847,7 @@ def mod(request: Request, game: str, mod_id: int, key: Key = Depends(require_key
                        FROM mods WHERE workshop_id = %s""", (mod_id,))
         if m is None:
             raise HTTPException(404, "No such mod")
-        m["workshop_url"] = f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_id}"
+        m.update(_mod_links(g, mod_id))
         m["servers"] = _rows(g, """
             SELECT c.server_id AS id, c.name, c.map, c.players, c.max_players, c.country
             FROM server_mods sm JOIN server_current c ON c.server_id = sm.server_id
@@ -923,6 +943,20 @@ def mod_report_latest(request: Request, key: Key = Depends(require_owner)):
     def build():
         with _pool("dayz").connection() as conn:
             return mod_report.latest(conn) or {"report": None, "note": "first report runs after the next DayZ check"}
+    return answer(request, build)
+
+
+@app.get("/v1/{game}/admin/mod-usage", tags=["owner"])
+def mod_usage_latest(request: Request, game: str, key: Key = Depends(require_owner)):
+    """Daily mod usage for ARK and Project Zomboid (mod_usage.py): most-used mods, mods on busy
+    servers, 7-day adds, drops and movers, from our own mod history."""
+    g = _game(game)
+    if g not in ("asa", "pz"):
+        raise HTTPException(404, "Mod usage is for asa and pz; DayZ has /v1/dayz/admin/mod-report")
+
+    def build():
+        with _pool(g).connection() as conn:
+            return mod_usage.latest(conn) or {"report": None, "note": "first report runs after the next check"}
     return answer(request, build)
 
 

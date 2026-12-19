@@ -238,6 +238,14 @@ def parse(settings: dict[str, str] | None, name: str | None) -> AsaTags:
     return t
 
 
+def mod_list(settings: dict | None) -> list[tuple[int, str]] | None:
+    """A server's mods for the mod history (server_mods): CurseForge project IDs in the order
+    the list gives them. None when there's no list entry to read."""
+    if settings is None:
+        return None
+    return [(int(m), "") for m in (settings.get("mod_ids") or "").split(",") if m.strip().isdigit()]
+
+
 def log_overview(entries: list[Entry]) -> None:
     """One line per check: what the kept lists look like."""
     by_map: Counter = Counter()

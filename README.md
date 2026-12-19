@@ -209,6 +209,17 @@ cluster, in-game day, build, mod IDs (CurseForge, names not looked up). No farm 
 can't be flooded). Checks at :52 on even hours, imports at :08 every 4 hours, full scan 11:32
 (UTC); a check takes about 20 seconds.
 
+**Mod history for ARK and Project Zomboid (`mod_usage.py`).** Like DayZ, each server's mod list
+goes into `server_mods` (one row per server, mod and day, in load order), so adds and drops are
+kept. ARK: CurseForge project IDs from Wildcard's lists, every check (names need CurseForge's API,
+not used yet: its terms don't allow storing what it returns without permission). Zomboid:
+internal mod names from A2S_RULES, daily full scan; the id is a 12-digit key of the name
+(`pz.mod_key`), the name is in `mods.name_on_servers`. Daily report: most-used mods, mods on busy
+servers (7-day average 10+ players), adds and drops over 7 days, movers once there are 7 days of
+history; logged as `LAUNCHERDB_MODUSAGE_ASA` / `_PZ`, full report at
+`GET /v1/{asa|pz}/admin/mod-usage` (owner). `GET /v1/{game}/mods` and `/mods/{id}` work for
+`asa` and `pz` too. Rust, 7 Days to Die and SCUM don't publish mod lists.
+
 **Busy hours (`busy.py`).** Once a day each server gets its typical player count per 2-hour slot of
 the day (UTC, 12 values; median of our own checks over 14 days, slots with under 3 checks empty):
 `servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server

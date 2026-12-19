@@ -1739,3 +1739,53 @@ def test_asa_round_trip(conn, monkeypatch):
     assert tags == ["official", "pve", "crossplay", "vanilla", "battleye"] and official is True
     assert map_name == "Dragontopia" and version == "103.5" and plat == "PC+PS5+XSX"
     assert current.refresh(conn) == 1
+
+
+def test_pz_and_asa_mod_lists():
+    from launcherdb import asa, db, pz
+    assert asa.mod_list(None) is None and asa.mod_list({"official": "1"}) == []
+    assert asa.mod_list({"mod_ids": "947033,935408,x"}) == [(947033, ""), (935408, "")]
+    assert pz.mod_list(None) is None and pz.mod_list({"modCount": "3"}) is None   # list missing
+    assert pz.mod_list({"modCount": "0"}) == []
+    ml = pz.mod_list({"mods": "Brita; ArmorMod;brita", "modCount": "3"})
+    assert [n for _, n in ml] == ["Brita", "ArmorMod"] and ml[0][0] == pz.mod_key("brita")
+    assert all(0 < k <= db.MAX_WORKSHOP_ID for k, _ in ml) and pz.mod_key("Brita") != pz.mod_key("ArmorMod")
+
+
+def test_asa_mod_history_and_usage(conn, monkeypatch):
+    from launcherdb import asa, config, mod_usage, steam
+    from launcherdb.scan import Result, _query_server, _write_results
+    for k, v in {"GAME": "asa", "IS_DAYZ": False, "IS_ASA": True, "LIST_ONLY": True, "WANTS_SETTINGS": True}.items():
+        monkeypatch.setattr(config, k, v)
+    asa._last.clear()
+
+    def check(day: int, mods_by_server: dict[str, str], players=20):
+        now = dt.datetime(2026, 12, day, 14, 0, tzinfo=dt.timezone.utc)
+        results = []
+        for ip, mods in mods_by_server.items():
+            e = asa.entry_of({"Name": f"Srv {ip}", "IP": ip, "Port": 7777, "NumPlayers": players, "MaxPlayers": 70,
+                              "MapName": "Ragnarok_WP", "SessionIsPve": 1, "HasPassword": 0, "PlatformType": "PC",
+                              "BuildId": 103, "MinorBuildId": 5, "ModIDs": mods}, official_list=False)
+            asa._last[(e.ip, e.port)] = e
+            r = Result(steam.ListedServer(e.ip, 7777, 7777, None, e.name, e.map, e.version, players, 70, "",
+                                          password=False))
+            asyncio.run(_query_server(r, want_rules=True, players="all"))
+            results.append(r)
+        _write_results(conn, results, now, with_mods=False)   # also records the player checks
+
+    check(10, {"10.9.0.1": "111,222", "10.9.0.2": "111", "10.9.0.3": ""})
+    check(17, {"10.9.0.1": "111,333", "10.9.0.2": "111", "10.9.0.3": "222"})
+    with conn.cursor() as cur:
+        cur.execute("""SELECT host(s.ip), array_agg(sm.mod_id ORDER BY sm.load_order) FROM server_mods sm
+                       JOIN servers s ON s.id = sm.server_id WHERE sm.date = '2026-12-17' GROUP BY 1 ORDER BY 1""")
+        assert cur.fetchall() == [("10.9.0.1", [111, 333]), ("10.9.0.2", [111]), ("10.9.0.3", [222])]
+        cur.execute("SELECT mod_ids, mods_source FROM servers WHERE ip = '10.9.0.1'")
+        assert cur.fetchone() == ([111, 333], "list")
+    rep = mod_usage.report(conn, dt.datetime(2026, 12, 17, 15, 0, tzinfo=dt.timezone.utc))
+    assert rep["busy_servers"] == 3, rep
+    assert rep["mods_in_use_today"] == 3 and rep["servers_with_mods_today"] == 3 and rep["busy_servers"] == 3
+    assert rep["top_by_servers"][0]["id"] == 111 and rep["top_by_servers"][0]["servers"] == 2
+    moves = {m["id"]: m["change"] for m in rep["movers_7d"]}
+    assert moves[333] == 1 and moves[111] == 0 and moves[222] == 0
+    s = mod_usage.summary(rep)
+    assert s["mods_in_use_today"] == 3 and s["top"][0][0] == 111

@@ -132,6 +132,10 @@ def test_history_stats_mods_and_rust(client):
     # Rust: same endpoints, its own (empty) data; no mods
     assert client.get("/v1/rust/servers", headers=H()).json()["total"] == 0
     assert client.get("/v1/rust/mods", headers=H()).status_code == 404
+    assert mods["mods"][0]["workshop_url"].endswith(str(mods["mods"][0]["id"]))
+    assert client.get("/v1/asa/mods", headers=H()).status_code != 404       # ARK and Zomboid report mods
+    assert client.get("/v1/pz/mods", headers=H()).status_code != 404
+    assert client.get("/v1/rust/admin/mod-usage", headers=H()).status_code in (401, 403, 404)
     assert client.get("/v1/minecraft/servers", headers=H()).status_code == 404
     r = client.get("/v1/7dtd/servers", headers=H())               # no 7DTD scan yet: 503, not a crash
     assert r.status_code == 503 and "No data" in r.json()["error"]
