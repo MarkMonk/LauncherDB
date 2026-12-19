@@ -134,6 +134,28 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
 
+  # ARK: Survival Ascended: tables in the "asa" schema. No Steam list or A2S: each check reads
+  # Wildcard's official and Nitrado server lists (asa.py), ~20 s. Checks at :52 on even hours.
+  scanner-asa:
+    image: ghcr.io/markmonk/launcherdb-scanner:latest
+    pull_policy: always
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GAME: asa
+      DATABASE_URL: postgresql://launcherdb:${POSTGRES_PASSWORD}@postgres:5432/launcherdb
+      STEAM_API_KEY: ${STEAM_API_KEY:?set STEAM_API_KEY}
+      IPINFO_TOKEN: ${IPINFO_TOKEN:-}
+      BM_TOKEN: ${BM_TOKEN:-}
+      FULL_SCAN_CRON: ${ASA_FULL_SCAN_CRON:-32 11 * * *}
+      LIGHT_CHECK_CRON: ${ASA_LIGHT_CHECK_CRON:-52 */2 * * *}
+      IMPORTS_CRON: ${ASA_IMPORTS_CRON:-8 */4 * * *}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
   # The API (launcherdb/api.py), from the same image. Port 80 until the domain and HTTPS
   # (Cloudflare) are in place; the firewall already allows 80 and 443.
   api:

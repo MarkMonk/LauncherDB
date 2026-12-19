@@ -196,6 +196,9 @@ async def get_server_list(client: httpx.AsyncClient) -> list[ListedServer]:
     if config.IS_SCUM:
         from . import scum_master
         return await scum_master.listed()
+    if config.IS_ASA:   # Wildcard's official and Nitrado lists (asa.py)
+        from . import asa
+        return await asa.listed(client)
     lister = _Lister(client)
     split_maps, splits = _plan()
     base = f"\\appid\\{config.APP_ID}"

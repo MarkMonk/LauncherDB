@@ -1,3 +1,4 @@
+import asyncio
 """Database round trip. Runs only when TEST_DATABASE_URL points at an empty test database."""
 import datetime as dt
 import sys
@@ -1711,3 +1712,30 @@ def test_list_health(conn):
         d = status.list_health(cur, now)
     assert d["refused"] == 1 and d["servers_listed"] == [13500, 13629] and d["farm_listings"] == [4700, 175813]
     assert d["recent"][1] == ["16:36", "l", None, None, "refused"]
+
+
+def test_asa_round_trip(conn, monkeypatch):
+    from launcherdb import asa, config, current, steam
+    from launcherdb.scan import Result, _query_server, _write_results
+    for k, v in {"GAME": "asa", "IS_DAYZ": False, "IS_ASA": True, "LIST_ONLY": True, "WANTS_SETTINGS": True}.items():
+        monkeypatch.setattr(config, k, v)
+    now = dt.datetime(2026, 12, 19, 14, 0, tzinfo=dt.timezone.utc)
+    raw = {"Name": "EU-PVE-Dragontopia6600", "IP": "10.71.0.1", "Port": 7790, "NumPlayers": 70, "MaxPlayers": 70,
+           "MapName": "Dragontopia_WP", "SessionIsPve": 1, "HasPassword": 0, "Battleye": 1,
+           "PlatformType": "PC+PS5+XSX", "BuildId": 103, "MinorBuildId": 5, "ClusterId": "",
+           "DayTime": "12", "ModIDs": ""}
+    e = asa.entry_of(raw, official_list=True)
+    asa._last.clear()
+    asa._last[(e.ip, e.port)] = e
+    ls = steam.ListedServer(e.ip, e.port, e.port, None, e.name, e.map, e.version, e.players, e.max_players, "",
+                            password=False)
+    res = Result(ls)
+    asyncio.run(_query_server(res, want_rules=True, players="all"))
+    assert res.info.players == 70 and res.settings["official"] == "1"
+    _write_results(conn, [res], now, with_mods=False)
+    with conn.cursor() as cur:
+        cur.execute("SELECT tags, is_official, map_name, version, settings->>'platforms' FROM servers")
+        tags, official, map_name, version, plat = cur.fetchone()
+    assert tags == ["official", "pve", "crossplay", "vanilla", "battleye"] and official is True
+    assert map_name == "Dragontopia" and version == "103.5" and plat == "PC+PS5+XSX"
+    assert current.refresh(conn) == 1

@@ -526,7 +526,7 @@ def storage(cur) -> dict:
     out["schemas_mb"] = _rows(cur, """
         SELECT n.nspname AS schema, round(sum(pg_total_relation_size(c.oid)) / 1048576.0) AS mb
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE c.relkind = 'r' AND n.nspname IN ('public', 'rust', 'sdtd', 'scum', 'pz')
+        WHERE c.relkind = 'r' AND n.nspname IN ('public', 'rust', 'sdtd', 'scum', 'pz', 'asa')
         GROUP BY 1 ORDER BY 2 DESC""")
     out["biggest_tables_mb"] = _rows(cur, """
         SELECT c.relname AS "table", round(pg_total_relation_size(c.oid) / 1048576.0) AS mb,

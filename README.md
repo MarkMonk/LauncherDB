@@ -198,6 +198,17 @@ A2S_RULES: mod count and internal mod names (not Workshop IDs), last wipe (exact
 and the description (markup removed; Discord links picked up). Checks at :52 on odd hours,
 imports at :28 every 4 hours from 02:28, full scan 10:12 (UTC).
 
+**ARK: Survival Ascended (`asa.py`, schema `asa`, service `scanner-asa`).** ASA servers aren't on
+Steam's list and can't be queried by address (they register with Epic Online Services). Each
+check reads Wildcard's two public lists instead: every official server (~3,000) and the
+unofficial servers hosted at Nitrado (~47,000, of which ~36,000 are empty password-protected
+rentals: left out, counted in the log). Servers at other hosts or self-hosted aren't covered: in
+Dec 2026 the two lists held about a third of the players BattleMetrics counts. Kept per server:
+official, PvE/PvP, password, BattlEye, platforms (`crossplay`, `pc-only`, `console-only`),
+cluster, in-game day, build, mod IDs (CurseForge, names not looked up). No farm split (the lists
+can't be flooded). Checks at :52 on even hours, imports at :08 every 4 hours, full scan 11:32
+(UTC); a check takes about 20 seconds.
+
 **Busy hours (`busy.py`).** Once a day each server gets its typical player count per 2-hour slot of
 the day (UTC, 12 values; median of our own checks over 14 days, slots with under 3 checks empty):
 `servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server

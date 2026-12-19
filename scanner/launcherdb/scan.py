@@ -12,7 +12,7 @@ import httpx
 
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, ip_farms, list_guard, maps, names, pz,
                networks,
-               playerlist, rdap, restarts, rust_tags, scum, scum_master, sdtd, steam, totals, current, mod_versions, busy,
+               playerlist, rdap, restarts, rust_tags, scum, scum_master, asa, sdtd, steam, totals, current, mod_versions, busy,
                mod_report, suspect_counts)
 
 log = logging.getLogger(__name__)
@@ -53,6 +53,8 @@ def parse_tags(raw: str | None, name: str | None, settings: dict | None = None):
     the name."""
     if config.IS_SCUM:
         return scum.parse(settings, raw, name)
+    if config.IS_ASA:
+        return asa.parse(settings, name) if settings else None
     if config.IS_SDTD:
         return sdtd.parse(settings) if settings else None
     if config.IS_PZ:
@@ -78,6 +80,8 @@ def uncap_rust_counts(info) -> None:
 def display_map(map_raw: str, map_original: str, name: str | None) -> str | None:
     if config.IS_DAYZ:
         return maps.display_name(map_raw, name)
+    if config.IS_ASA:   # TheIsland_WP -> The Island
+        return asa.map_display(map_original)
     return map_original.strip() or None
 
 
@@ -122,6 +126,11 @@ async def _query_server(res: Result, want_rules: bool | str, players: str | None
         res.info = scum_master.info_for(s)
         rec = scum_master.record_for(s)
         res.settings = rec.settings() if rec else None
+        return
+    if config.IS_ASA:    # nor for ARK: Wildcard's list entry has it all
+        res.info = asa.info_for(s)
+        e = asa.entry_for(s)
+        res.settings = e.settings() if e else None
         return
     t = config.QUERY_TIMEOUT
     try:
@@ -259,7 +268,10 @@ async def _list_servers(client: httpx.AsyncClient):
                       for s in listed_all if pz.keep_listing(s.gametype)]
         log.info("Project Zomboid: %d of %d listings are public dedicated servers "
                  "(hidden or player-hosted left out)", len(listed_all), n)
-    real, farm_map = farms.split(listed_all)
+    if config.IS_ASA:   # Wildcard's lists aren't open to fake listings; Nitrado runs ~30 per IP
+        real, farm_map = list(listed_all), {}
+    else:
+        real, farm_map = farms.split(listed_all)
     excluded = [s for s in real if farms.script_of(s.name) in config.EXCLUDE_NAME_SCRIPTS]
     if excluded:
         real = [s for s in real if farms.script_of(s.name) not in config.EXCLUDE_NAME_SCRIPTS]
@@ -268,7 +280,7 @@ async def _list_servers(client: httpx.AsyncClient):
     real_scripts = Counter(farms.script_of(s.name) for s in real + excluded)
     farm_scripts = sum((f.scripts for f in farm_map.values()), Counter())
     log.info("%s lists %d entries: %d real servers, %d farm listings on %d farm IPs",
-             "SCUM's master list" if config.IS_SCUM else "Steam", len(listed_all), len(real), farm_listings, len(farm_map))
+             "SCUM's master list" if config.IS_SCUM else "ARK's server lists" if config.IS_ASA else "Steam", len(listed_all), len(real), farm_listings, len(farm_map))
     log.info("Names in Chinese characters: %d real servers, %d farm listings "
              "(Japanese kana: %d / %d, Korean: %d / %d)",
              real_scripts["han"], farm_scripts["han"], real_scripts["kana"], farm_scripts["kana"],
@@ -342,7 +354,7 @@ async def full_scan() -> None:
             listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
             list_guard.check(conn, "full", len(listed))
             await _paced(results + samples, lambda r: _query_server(r, want_rules=True, players="all"),
-                         0 if config.IS_SCUM else config.QUERY_RATE, config.QUERY_CONCURRENCY)
+                         0 if config.LIST_ONLY else config.QUERY_RATE, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             decoded = sum(1 for r in results if r.mods_source == "a2s")
             if config.IS_DAYZ:
@@ -423,7 +435,7 @@ async def light_check() -> None:
             list_guard.check(conn, "light", len(listed))
             rules = "occupied" if config.IS_DAYZ and config.LIGHT_MOD_LISTS else False
             await _paced(results + samples, lambda r: _query_server(r, want_rules=rules, players="occupied"),
-                         0 if config.IS_SCUM else config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
+                         0 if config.LIST_ONLY else config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
             answered = sum(1 for r in results if r.info)
             if rules:   # DayZ: fresh mod lists for servers with players, every check
                 read = [r for r in results if r.mods is not None]
