@@ -87,6 +87,7 @@ def test_unreadable_records_are_skipped():
 async def test_fetch_falls_back_to_the_next_proxy(monkeypatch):
     from launcherdb import config
     monkeypatch.setattr(config, "SCUM_MASTER_SERVERS", ["a:405", "b:405"])
+    monkeypatch.setattr(scum_master, "_seen", scum_master.collections.deque(maxlen=6))
     asked = []
 
     async def ask(host, port, timeout):
@@ -97,25 +98,41 @@ async def test_fetch_falls_back_to_the_next_proxy(monkeypatch):
 
     monkeypatch.setattr(scum_master, "_ask", ask)
     listed = await scum_master.listed()
-    assert asked == ["a", "b"] and [s.query_port for s in listed] == [7777, 7780]
+    assert sorted(asked) == ["a", "b"] and [s.query_port for s in listed] == [7777, 7780]
     info = scum_master.info_for(listed[0])
     assert (info.players, info.max_players, info.version, info.keywords) == (7, 64, "1.3.4.0.160241", "playstyle:2")
 
 
 @pytest.mark.asyncio
-async def test_the_proxy_that_worked_is_asked_first_next_time(monkeypatch):
+async def test_a_frozen_proxy_is_not_trusted(monkeypatch):
+    """20 Dec 2026: proxy-2 served the same snapshot for 14 hours."""
     from launcherdb import config
     monkeypatch.setattr(config, "SCUM_MASTER_SERVERS", ["a:405", "b:405"])
-    monkeypatch.setattr(scum_master, "_good", None)
-    asked = []
+    monkeypatch.setattr(scum_master, "_seen", scum_master.collections.deque(maxlen=6))
+    frozen = reply(record(players=9))
+    lists = {"a": [frozen, frozen, frozen], "b": [frozen, reply(record(players=12), record(port=7780)), frozen]}
 
     async def ask(host, port, timeout):
-        asked.append(host)
-        if host == "a":
-            raise asyncio.TimeoutError()
-        return reply(record())
+        return lists[host].pop(0)
 
     monkeypatch.setattr(scum_master, "_ask", ask)
-    await scum_master.fetch()
-    await scum_master.fetch()
-    assert asked == ["a", "b", "b"]
+    first = await scum_master.fetch()                 # nothing to compare with yet: taken
+    assert [r.players for r in first] == [9]
+    second = await scum_master.fetch()                # "a" is unchanged, "b" moved on: use "b"
+    assert [r.players for r in second] == [12, 7] and scum_master._good == "b:405"
+    with pytest.raises(scum_master.StaleList) as e:   # both now return lists seen before: stale
+        await scum_master.fetch()
+    assert str(e.value).startswith(scum_master.STALE_PREFIX)
+
+
+@pytest.mark.asyncio
+async def test_every_proxy_failing_is_an_error(monkeypatch):
+    from launcherdb import config
+    monkeypatch.setattr(config, "SCUM_MASTER_SERVERS", ["a:405", "b:405"])
+
+    async def ask(host, port, timeout):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(scum_master, "_ask", ask)
+    with pytest.raises(RuntimeError, match="no SCUM master proxy answered"):
+        await scum_master.fetch()

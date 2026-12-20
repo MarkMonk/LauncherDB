@@ -596,7 +596,7 @@ def list_health(cur, now: dt.datetime | None = None) -> dict:
         FROM scan_runs WHERE kind IN ('light', 'full') AND finished_at IS NOT NULL
           AND started_at > %s - interval '24 hours' ORDER BY started_at""", (now,))
     ok = [r for r in runs if not r["error"] and r["servers_listed"] is not None]
-    out = {"refused": sum(1 for r in runs if (r["error"] or "").startswith("list incomplete"))}
+    out = {"refused": sum(1 for r in runs if (r["error"] or "").startswith(("list incomplete", "list stale")))}
     for key in ("servers_listed", "farm_listings", "steam_listings"):
         vals = [r[key] for r in ok if r[key] is not None]
         if vals:

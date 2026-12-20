@@ -33,6 +33,9 @@ the list's count is stored as both the listed and the server's own count.
 from __future__ import annotations
 
 import asyncio
+import collections
+import datetime as _dt
+import hashlib
 import logging
 import math
 import struct
@@ -197,27 +200,60 @@ async def _ask(host: str, port: int, timeout: float) -> bytes:
 _good: str | None = None   # the proxy that answered last time is asked first
 
 
+class StaleList(Exception):
+    """Every proxy returned exactly the list of the previous check."""
+
+
+STALE_PREFIX = "list stale"
+_prev_fp: str | None = None       # fingerprint of the list used at the previous check
+_prev_at: str | None = None       # when that list was taken
+_seen: collections.deque = collections.deque(maxlen=6)   # fingerprints of every reply, per check
+
+
+async def _one(addr: str) -> tuple[str, bytes, list[Record], list]:
+    host, _, port = addr.rpartition(":")
+    raw = await _ask(host, int(port), config.SCUM_MASTER_TIMEOUT)
+    skipped: list = []
+    return addr, raw, parse(raw, skipped), skipped
+
+
 async def fetch() -> list[Record]:
-    """The full list from the first proxy that answers with a well-formed reply (the one that
-    worked last time first: proxy-1 has been timing out)."""
-    global _good
-    errors = []
-    order = sorted(config.SCUM_MASTER_SERVERS, key=lambda a: a != _good)
-    for addr in order:
-        host, _, port = addr.rpartition(":")
-        try:
-            skipped: list = []
-            recs = parse(await _ask(host, int(port), config.SCUM_MASTER_TIMEOUT), skipped)
-            log.info("SCUM master list from %s: %d servers", addr, len(recs))
-            for at, n, head in skipped:
-                log.warning("SCUM master list: skipped %d unreadable bytes at byte %d (new record layout?): %s",
-                            n, at, head)
-            _good = addr
-            return recs
-        except Exception as e:  # noqa: BLE001 - try the next proxy
-            errors.append(f"{addr}: {type(e).__name__}: {e}")
-            log.warning("SCUM master %s failed: %s: %s", addr, type(e).__name__, e)
-    raise RuntimeError("no SCUM master proxy answered: " + "; ".join(errors))
+    """The full list, asking every proxy at once. On 20 Dec 2026 proxy-2 kept serving the same
+    snapshot for 14 hours (same 4,903 records, same player counts at every check), so a reply
+    any proxy already gave in the last 6 checks is not trusted: a new one is used (the biggest
+    if several are new); if no reply is new the check is refused as stale (StaleList), so the
+    API keeps the previous data and no repeated history is written. The first check after a
+    restart has nothing to compare with and takes the biggest reply."""
+    global _good, _prev_fp, _prev_at
+    replies, errors = [], []
+    for res in await asyncio.gather(*(_one(a) for a in config.SCUM_MASTER_SERVERS), return_exceptions=True):
+        if isinstance(res, BaseException):
+            errors.append(f"{type(res).__name__}: {res}")
+            continue
+        addr, raw, recs, skipped = res
+        fp = hashlib.sha1(raw).hexdigest()[:12]
+        old = any(fp in seen for seen in _seen)
+        log.info("SCUM master list from %s: %d servers (%s%s)", addr, len(recs), fp,
+                 ", same as an earlier check" if old else "")
+        for at, n, head in skipped:
+            log.warning("SCUM master list: skipped %d unreadable bytes at byte %d (new record layout?): %s",
+                        n, at, head)
+        replies.append((addr, fp, recs, old))
+    if not replies:
+        raise RuntimeError("no SCUM master proxy answered: " + "; ".join(errors))
+    for e in errors:
+        log.warning("SCUM master proxy failed: %s", e)
+    _seen.append({r[1] for r in replies})
+    fresh = [r for r in replies if not r[3]]
+    if not fresh:
+        log.warning("SCUM master lists unchanged on every proxy since %s: refusing the check as stale", _prev_at)
+        raise StaleList(f"{STALE_PREFIX}: every SCUM master proxy returned the same list as the previous "
+                        f"check (unchanged since {_prev_at}); nothing written, the API keeps the previous check")
+    addr, fp, recs, _ = max(fresh, key=lambda r: len(r[2]))
+    _good, _prev_fp = addr, fp
+    _prev_at = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    log.info("SCUM master list used: %s, %d servers", addr, len(recs))
+    return recs
 
 
 _last: dict[tuple[str, int], Record] = {}
