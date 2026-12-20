@@ -1798,3 +1798,60 @@ def test_fingerprints_survive_a_restart(conn, monkeypatch):
     monkeypatch.setattr(scum_master, "_seen", scum_master.collections.deque(maxlen=6))
     scum_master._load_seen()
     assert list(scum_master._seen) == [{"aaa"}, {"bbb", "ccc"}]
+
+
+def test_scum_frozen_cleanup(conn):
+    from launcherdb import db, scum_cleanup
+    ref = scum_cleanup.REFERENCE
+    h = dt.timedelta(hours=2)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM player_checks")
+        cur.execute("DELETE FROM check_totals")
+        cur.execute("DELETE FROM scan_runs")
+        cur.execute("DELETE FROM meta WHERE key = %s", (scum_cleanup.META_KEY,))
+        ids = []
+        for i in range(2):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                           VALUES ('scum', %s, 7002, now(), now()) RETURNING id""", (f"10.6.0.{i + 1}",))
+            ids.append(cur.fetchone()[0])
+        checks = {ref - h: (5, 9), ref: (4, 7), ref + h: (4, 7), ref + 2 * h: (4, 7), ref + 3 * h: (6, 7)}
+        for at, counts in checks.items():
+            for sid, n in zip(ids, counts):
+                cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                               VALUES (%s, %s, %s, %s, true)""", (sid, at, n, n))
+            cur.execute("""INSERT INTO check_totals (checked_at, kind, dim, value, servers, answered, with_players,
+                               players, claimed_players, steam_players, queued)
+                           VALUES (%s, 'all', 'all', 'all', 2, 2, 2, %s, %s, %s, 0)""", (at, sum(counts), sum(counts),
+                                                                                    sum(counts)))
+            cur.execute("INSERT INTO scan_runs (kind, started_at, finished_at) VALUES ('light', %s, %s)",
+                        (at + dt.timedelta(seconds=0.02), at + dt.timedelta(seconds=5)))
+    conn.commit()
+    rep = scum_cleanup.run(conn)
+    assert rep["checks"] == [(ref + h).strftime("%H:%M"), (ref + 2 * h).strftime("%H:%M")]
+    with conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT checked_at FROM player_checks ORDER BY 1")
+        assert [r[0] for r in cur.fetchall()] == [ref - h, ref, ref + 3 * h]
+        cur.execute("SELECT count(*) FROM check_totals")
+        assert cur.fetchone()[0] == 3
+        cur.execute("SELECT count(*) FILTER (WHERE error LIKE 'list stale%%') FROM scan_runs")
+        assert cur.fetchone()[0] == 2
+    assert db.meta_get(conn, scum_cleanup.META_KEY)
+
+
+def test_bm_candidates_respect_min_peak(conn, monkeypatch):
+    from launcherdb import battlemetrics, config
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM server_snapshots")
+        cur.execute("DELETE FROM servers WHERE ip << '10.5.0.0/24'")
+        for i, peak in enumerate([3, 12]):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, game_port, first_seen, last_seen, trust_score)
+                           VALUES ('asa', %s, 7777, 7777, now(), now(), 95) RETURNING id""", (f"10.5.0.{i + 1}",))
+            sid = cur.fetchone()[0]
+            cur.execute("INSERT INTO server_snapshots (server_id, date, players_peak) VALUES (%s, current_date, %s)",
+                        (sid, peak))
+    conn.commit()
+    monkeypatch.setattr(config, "BM_MIN_PEAK", 1)
+    assert {k[0] for k in battlemetrics.candidates(conn)} >= {"10.5.0.1", "10.5.0.2"}
+    monkeypatch.setattr(config, "BM_MIN_PEAK", 10)
+    got = {k[0] for k in battlemetrics.candidates(conn)}
+    assert "10.5.0.2" in got and "10.5.0.1" not in got

@@ -198,6 +198,12 @@ A2S_RULES: mod count and internal mod names (not Workshop IDs), last wipe (exact
 and the description (markup removed; Discord links picked up). Checks at :52 on odd hours,
 imports at :28 every 4 hours from 02:28, full scan 10:12 (UTC).
 
+**SCUM frozen lists.** On 20 Dec 2026 SCUM's master list stopped updating for 14+ hours while
+every proxy kept answering with the same snapshot. Each check now asks all proxies, fingerprints
+the list by its sorted contents, and refuses a list any proxy already served in the last 6 checks
+(error `list stale: ...`, counted in `list_health.refused`); the fingerprints are kept in meta
+across restarts. The copies stored that day were removed once (`scum_cleanup.py`).
+
 **ARK: Survival Ascended (`asa.py`, schema `asa`, service `scanner-asa`).** ASA servers aren't on
 Steam's list and can't be queried by address (they register with Epic Online Services). Each
 check reads Wildcard's two public lists instead: every official server (~3,000) and the
@@ -208,6 +214,10 @@ official, PvE/PvP, password, BattlEye, platforms (`crossplay`, `pc-only`, `conso
 cluster, in-game day, build, mod IDs (CurseForge, names not looked up). No farm split (the lists
 can't be flooded). Checks at :52 on even hours, imports at :08 every 4 hours, full scan 11:32
 (UTC); a check takes about 20 seconds.
+
+BattleMetrics history for ARK is capped: only servers that reached 10+ players in the last 3
+days, at most 300 per run, busiest first (`BM_MIN_PEAK`, `BM_MAX_SERVERS`; other games: any
+player, up to 4,000). ARK's first day without a cap added 1.5 GB.
 
 **Mod history for ARK and Project Zomboid (`mod_usage.py`).** Like DayZ, each server's mod list
 goes into `server_mods` (one row per server, mod and day, in load order), so adds and drops are

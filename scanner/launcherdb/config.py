@@ -137,7 +137,11 @@ BM_ENABLED = os.environ.get("BM_ENABLED", "1").strip() not in ("0", "false", "no
 BM_TOKEN = os.environ.get("BM_TOKEN", "").strip()          # optional: higher rate limit
 BM_PER_MINUTE = _int("BM_PER_MINUTE", 250 if BM_TOKEN else 50)
 BM_MIN_TRUST = _int("BM_MIN_TRUST", 80)                     # only servers our own checks trust
-BM_MAX_SERVERS = _int("BM_MAX_SERVERS", 4000)               # per run, busiest first
+# ARK: thousands of community servers have a player or two, and each import is ~500 history
+# points per server (1.5 GB in ARK's first day), so ARK imports only servers that reached 10+
+# players in the last 3 days, at most 300 per run.
+BM_MAX_SERVERS = _int("BM_MAX_SERVERS", 300 if IS_ASA else 4000)   # per run, busiest first
+BM_MIN_PEAK = _int("BM_MIN_PEAK", 10 if IS_ASA else 1)             # players reached in the last 3 days
 BM_LIST_PAGES = _int("BM_LIST_PAGES", 80)                   # DayZ list pages (100 each) to match IDs
 BM_SEARCH_UNMATCHED = os.environ.get("BM_SEARCH_UNMATCHED", "1").strip() not in ("0", "false", "no", "")
 # Workshop change-note pages: Steam has refused them (HTTP 429) from the VPS for days and the

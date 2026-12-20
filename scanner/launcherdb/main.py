@@ -180,6 +180,11 @@ def serve() -> None:
         delay = dt.timedelta(minutes=config.STARTUP_IMPORTS_DELAY_MIN)   # spaced per game (config)
         sched.add_job(_imports, "date", run_date=dt.datetime.now(dt.timezone.utc) + delay,
                       id="startup-imports")
+    if config.IS_SCUM:   # one-off: remove the checks that repeated SCUM's frozen list on 20 Dec (scum_cleanup.py)
+        from . import scum_cleanup
+        at = max(dt.datetime(2026, 12, 20, 17, 30, tzinfo=dt.timezone.utc),
+                 dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3))
+        sched.add_job(scum_cleanup.run_once, "date", id="scum-cleanup", run_date=at)
     if config.IS_DAYZ:   # one-off look at ARK: Survival Ascended (probe_ark.py); does nothing once done
         from . import probe_ark
         sched.add_job(probe_ark.run_once, "date", id="probe-ark",

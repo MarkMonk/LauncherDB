@@ -117,7 +117,7 @@ def parse_points(payload: dict) -> list[tuple[dt.datetime, float | None, float |
 
 def candidates(conn) -> dict[tuple[str, int], tuple[int, int]]:
     """(ip, port) -> (server_id, players, address port) for trusted busy servers not yet
-    imported, under both ports. The address port is the game port (BattleMetrics shows
+    imported (peak of BM_MIN_PEAK+ players in the last 3 days), under both ports. The address port is the game port (BattleMetrics shows
     addresses as IP:game port), or the query port when the game port is unknown."""
     with conn.cursor() as cur:
         cur.execute(
@@ -128,9 +128,9 @@ def candidates(conn) -> dict[tuple[str, int], tuple[int, int]]:
               AND coalesce(s.trust_score, 0) >= %s AND s.bm_backfilled_at IS NULL
               AND s.main_server_id IS NULL
               AND sn.date >= current_date - 3
-            GROUP BY s.id HAVING max(sn.players_peak) > 0
+            GROUP BY s.id HAVING max(sn.players_peak) >= %s
             """,
-            (config.BM_MIN_TRUST,),
+            (config.BM_MIN_TRUST, max(1, config.BM_MIN_PEAK)),
         )
         out = {}
         for sid, ip, qp, gp, peak in cur.fetchall():
