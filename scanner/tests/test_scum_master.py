@@ -88,6 +88,8 @@ async def test_fetch_falls_back_to_the_next_proxy(monkeypatch):
     from launcherdb import config
     monkeypatch.setattr(config, "SCUM_MASTER_SERVERS", ["a:405", "b:405"])
     monkeypatch.setattr(scum_master, "_seen", scum_master.collections.deque(maxlen=6))
+    monkeypatch.setattr(scum_master, "_load_seen", lambda: None)
+    monkeypatch.setattr(scum_master, "_save_seen", lambda: None)
     asked = []
 
     async def ask(host, port, timeout):
@@ -109,6 +111,8 @@ async def test_a_frozen_proxy_is_not_trusted(monkeypatch):
     from launcherdb import config
     monkeypatch.setattr(config, "SCUM_MASTER_SERVERS", ["a:405", "b:405"])
     monkeypatch.setattr(scum_master, "_seen", scum_master.collections.deque(maxlen=6))
+    monkeypatch.setattr(scum_master, "_load_seen", lambda: None)
+    monkeypatch.setattr(scum_master, "_save_seen", lambda: None)
     frozen = reply(record(players=9))
     lists = {"a": [frozen, frozen, frozen], "b": [frozen, reply(record(players=12), record(port=7780)), frozen]}
 
@@ -125,9 +129,16 @@ async def test_a_frozen_proxy_is_not_trusted(monkeypatch):
     assert str(e.value).startswith(scum_master.STALE_PREFIX)
 
 
+def test_fingerprint_ignores_order():
+    a, b = scum_master.parse(reply(record(), record(port=7780))), scum_master.parse(reply(record(port=7780), record()))
+    assert scum_master.fingerprint(a) == scum_master.fingerprint(b)
+    assert scum_master.fingerprint(a) != scum_master.fingerprint(scum_master.parse(reply(record(players=8), record(port=7780))))
+
+
 @pytest.mark.asyncio
 async def test_every_proxy_failing_is_an_error(monkeypatch):
     from launcherdb import config
+    monkeypatch.setattr(scum_master, "_load_seen", lambda: None)
     monkeypatch.setattr(config, "SCUM_MASTER_SERVERS", ["a:405", "b:405"])
 
     async def ask(host, port, timeout):
@@ -136,3 +147,4 @@ async def test_every_proxy_failing_is_an_error(monkeypatch):
     monkeypatch.setattr(scum_master, "_ask", ask)
     with pytest.raises(RuntimeError, match="no SCUM master proxy answered"):
         await scum_master.fetch()
+

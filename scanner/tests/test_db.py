@@ -1789,3 +1789,12 @@ def test_asa_mod_history_and_usage(conn, monkeypatch):
     assert moves[333] == 1 and moves[111] == 0 and moves[222] == 0
     s = mod_usage.summary(rep)
     assert s["mods_in_use_today"] == 3 and s["top"][0][0] == 111
+
+
+def test_fingerprints_survive_a_restart(conn, monkeypatch):
+    from launcherdb import scum_master
+    monkeypatch.setattr(scum_master, "_seen", scum_master.collections.deque([{"aaa"}, {"bbb", "ccc"}], maxlen=6))
+    scum_master._save_seen()
+    monkeypatch.setattr(scum_master, "_seen", scum_master.collections.deque(maxlen=6))
+    scum_master._load_seen()
+    assert list(scum_master._seen) == [{"aaa"}, {"bbb", "ccc"}]

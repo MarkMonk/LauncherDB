@@ -36,6 +36,7 @@ import asyncio
 import collections
 import datetime as _dt
 import hashlib
+import json
 import logging
 import math
 import struct
@@ -210,6 +211,46 @@ _prev_at: str | None = None       # when that list was taken
 _seen: collections.deque = collections.deque(maxlen=6)   # fingerprints of every reply, per check
 
 
+META_KEY = "scum_list_fingerprints"
+
+
+def _load_seen() -> None:
+    """Fingerprints of recent checks, kept in meta so a restart doesn't forget them."""
+    try:
+        from . import db
+        conn = db.connect()
+        try:
+            text = db.meta_get(conn, META_KEY)
+        finally:
+            conn.close()
+        for fps in json.loads(text or "[]")[-_seen.maxlen:]:
+            _seen.append(set(fps))
+    except Exception:  # noqa: BLE001 - no history is fine: the check just has nothing to compare with
+        log.warning("Could not load earlier SCUM list fingerprints", exc_info=True)
+
+
+def _save_seen() -> None:
+    try:
+        from . import db
+        conn = db.connect()
+        try:
+            db.meta_set(conn, META_KEY, json.dumps([sorted(x) for x in _seen]))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        log.warning("Could not save SCUM list fingerprints", exc_info=True)
+
+
+def fingerprint(recs: list[Record]) -> str:
+    """What the list says, whatever order a proxy sends it in: proxy-2 and proxy-3 served the
+    same frozen snapshot in different orders. In-game clocks and tick rates move on every live
+    server between checks, so an unchanged fingerprint means nothing was updated."""
+    rows = sorted((r.ip, r.port, r.players, r.max_players, round(r.time, 2) if math.isfinite(r.time) else -1,
+                   round(r.tps, 1) if math.isfinite(r.tps) else -1, r.name) for r in recs)
+    return hashlib.sha1(repr(rows).encode()).hexdigest()[:12]
+
+
 async def _one(addr: str) -> tuple[str, bytes, list[Record], list]:
     host, _, port = addr.rpartition(":")
     raw = await _ask(host, int(port), config.SCUM_MASTER_TIMEOUT)
@@ -225,13 +266,15 @@ async def fetch() -> list[Record]:
     API keeps the previous data and no repeated history is written. The first check after a
     restart has nothing to compare with and takes the biggest reply."""
     global _good, _prev_fp, _prev_at
+    if not _seen:
+        _load_seen()
     replies, errors = [], []
     for res in await asyncio.gather(*(_one(a) for a in config.SCUM_MASTER_SERVERS), return_exceptions=True):
         if isinstance(res, BaseException):
             errors.append(f"{type(res).__name__}: {res}")
             continue
         addr, raw, recs, skipped = res
-        fp = hashlib.sha1(raw).hexdigest()[:12]
+        fp = fingerprint(recs)
         old = any(fp in seen for seen in _seen)
         log.info("SCUM master list from %s: %d servers (%s%s)", addr, len(recs), fp,
                  ", same as an earlier check" if old else "")
@@ -244,6 +287,7 @@ async def fetch() -> list[Record]:
     for e in errors:
         log.warning("SCUM master proxy failed: %s", e)
     _seen.append({r[1] for r in replies})
+    _save_seen()
     fresh = [r for r in replies if not r[3]]
     if not fresh:
         log.warning("SCUM master lists unchanged on every proxy since %s: refusing the check as stale", _prev_at)
