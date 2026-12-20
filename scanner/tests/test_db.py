@@ -1750,6 +1750,8 @@ def test_pz_and_asa_mod_lists():
     ml = pz.mod_list({"mods": "Brita; ArmorMod;brita", "modCount": "3"})
     assert [n for _, n in ml] == ["Brita", "ArmorMod"] and ml[0][0] == pz.mod_key("brita")
     assert all(0 < k <= db.MAX_WORKSHOP_ID for k, _ in ml) and pz.mod_key("Brita") != pz.mod_key("ArmorMod")
+    b42 = pz.mod_list({"mods": "\\damnlib;damnlib;\\tsarslib", "modCount": "3"})   # B42 writes '\\id'
+    assert b42 == [(pz.mod_key("damnlib"), "damnlib"), (pz.mod_key("tsarslib"), "tsarslib")]
 
 
 def test_asa_mod_history_and_usage(conn, monkeypatch):
