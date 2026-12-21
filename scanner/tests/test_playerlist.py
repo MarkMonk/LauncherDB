@@ -31,7 +31,7 @@ def test_summary_counts_only():
 
 def test_verdicts():
     real = ListSummary.of(real_list(55))
-    assert playerlist.verdict(60, 0, real) == "confirmed"            # 55 named >= 70% of 60
+    assert playerlist.verdict(60, 20, real) == "confirmed"           # 55 named >= 70% of 60, Steam backs a third
     assert playerlist.verdict(127, 0, ListSummary.of(real_list(12))) == "fake"    # far too short
     assert playerlist.verdict(127, 0, ListSummary.of([])) == "fake"
     # DayZ sends blank names: a full list of unnamed entries still confirms the count
@@ -62,9 +62,9 @@ def test_full_list_cannot_settle_a_bigger_claim():
 def test_timing_checks_can_be_off(monkeypatch):
     from launcherdb import config, playerlist
     same_minute = playerlist.ListSummary(80, 80, 0, 70)
-    assert playerlist.verdict(80, 10, same_minute) == "fake"
+    assert playerlist.verdict(80, 40, same_minute) == "fake"
     monkeypatch.setattr(config, "LIST_TIMING_CHECKS", False)       # Rust
-    assert playerlist.verdict(80, 10, same_minute) == "confirmed"
+    assert playerlist.verdict(80, 40, same_minute) == "confirmed"
 
 
 def test_rust_counts_come_from_keywords_when_higher():
@@ -77,3 +77,16 @@ def test_rust_counts_come_from_keywords_when_higher():
                            keywords="mp100,cp11")
     scan.uncap_rust_counts(small)                                   # a lower tag never lowers the reply
     assert (small.players, small.max_players) == (12, 100)
+
+
+def test_named_list_steam_does_not_back_is_fake_on_dayz(monkeypatch):
+    """21 Dec 2026: 127-player lists, every name with digits, Steam at 0 (probe_lists.py)."""
+    from launcherdb import config
+    made_up = ListSummary.of([Player(f"Ivan{i}", 0, 7200 - i * 30) for i in range(127)])
+    assert playerlist.verdict(127, 0, made_up) == "fake"
+    assert playerlist.verdict(127, 30, made_up) == "fake"           # Steam under 30% of the claim
+    assert playerlist.verdict(127, 60, made_up) == "confirmed"      # Steam backs it: named lists are fine
+    blank = ListSummary.of([Player("", 0, 7200 - i * 30) for i in range(127)])
+    assert playerlist.verdict(127, 0, blank) == "confirmed"         # real DayZ lists are blank
+    monkeypatch.setattr(config, "IS_DAYZ", False)                   # other games do send names
+    assert playerlist.verdict(127, 0, made_up) == "confirmed"

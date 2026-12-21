@@ -54,6 +54,13 @@ def verdict(claimed: int | None, steam: int | None, s: ListSummary | None) -> st
         return None       # a full reply (about 250 entries is all A2S carries) can't settle a bigger claim
     if s.count < claimed * config.PLAYER_LIST_MATCH:
         return "fake"     # the list is empty or far shorter than the claim
+    if (config.IS_DAYZ and s.count >= 20 and s.named >= config.LIST_NAMED_FAKE * s.count
+            and (steam or 0) < config.STEAM_SHARE_FAKE * claimed):
+        # DayZ servers return blank names; a list full of names that Steam doesn't back is
+        # made up. 21 Dec 2026: ~50 servers on 195.208.126.193 / .127.100 claimed 100-127
+        # players each, Steam showed 0, every name had digits and nobody's connected time
+        # moved in 90 seconds (probe_lists.py).
+        return "fake"
     if config.LIST_TIMING_CHECKS and s.count >= 10 and (
             s.zero_time > 0.5 * s.count or s.same_time > 0.6 * s.count):
         return "fake"  # names present, but nobody has been connected, or all joined at once

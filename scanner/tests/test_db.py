@@ -282,7 +282,7 @@ async def test_light_check_settles_inflated_counts_with_player_lists(conn, monke
     async def fake_players(host, port, timeout=2.5):
         asked.append(host)
         if host == "1.1.1.1":
-            return [Player(f"p{i}", 0, 300.0 + i * 61) for i in range(56)]
+            return [Player("", 0, 300.0 + i * 61) for i in range(56)]     # real DayZ lists are blank
         return []                                       # faked count: empty list
 
     monkeypatch.setattr(steam, "get_server_list", fake_list)
@@ -295,7 +295,7 @@ async def test_light_check_settles_inflated_counts_with_player_lists(conn, monke
         cur.execute("""SELECT host(v.ip), c.list_verdict, c.list_named, s.players_peak, v.trust_score
                        FROM player_checks c JOIN servers v ON v.id = c.server_id
                        JOIN server_snapshots s ON s.server_id = v.id ORDER BY v.ip""")
-        assert cur.fetchall() == [("1.1.1.1", "confirmed", 56, 58, 100),
+        assert cur.fetchall() == [("1.1.1.1", "confirmed", 0, 58, 100),
                                   ("2.2.2.2", "fake", 0, 0, 100 - 45),
                                   ("3.3.3.3", None, 0, 10, 100)]
 
@@ -1626,7 +1626,7 @@ def test_inflated_counts_use_steams_figure(conn):
                                 "battleye,lqs80")
     info = a2s.ServerInfo("Boosted 0", "chernarusplus", "dayz", "DayZ", 0, 80, 100, 0, "d", "l",
                           False, True, "1.29", game_port=2302, keywords="battleye,lqs80")
-    plist = playerlist.ListSummary(count=80, named=80, zero_time=0, same_time=2)
+    plist = playerlist.ListSummary(count=80, named=0, zero_time=0, same_time=2)    # DayZ sends blank names
     res = Result(listed, info, plist=plist)
     assert res.list_verdict == "confirmed"           # the list alone would vouch for 80
     _write_results(conn, [res], now, with_mods=False)

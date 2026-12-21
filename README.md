@@ -304,7 +304,11 @@ A claim is **confirmed** when the list has at least `PLAYER_LIST_MATCH` (70%) as
 the claimed count, and **fake** when it doesn't (usually the list is empty). It is also fake
 when most entries show 0 seconds connected, or nearly all joined in the same minute. DayZ
 sends blank player names, so the rule counts entries, not names. On 9 Dec 2026, 416 honest
-servers all returned non-empty lists, and none had names. When the rule changes, the scanner
+servers all returned non-empty lists, and none had names. So on DayZ a list of 20+ entries that
+is at least `LIST_NAMED_FAKE` (90%) named, while Steam shows under `STEAM_SHARE_FAKE` (30%) of the
+claim, is fake: on 21 Dec 2026 about 50 servers on 195.208.126.193 and 195.208.127.100 sent named
+lists (every name with digits, the same names on both IPs, connected times frozen across 90 s) while
+Steam showed 0 (`probe_lists.py`). When the rule changes, the scanner
 re-judges the last 2 days of stored checks at start-up. Only counts are stored (`list_count`,
 `list_named`, `list_zero_time`, `list_same_time`, `list_verdict`): player names never are.
 
