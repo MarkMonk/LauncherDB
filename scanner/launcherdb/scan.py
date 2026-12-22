@@ -13,7 +13,7 @@ import httpx
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, ip_farms, list_guard, maps, names, pz,
                networks,
                playerlist, rdap, restarts, rust_tags, scum, scum_master, asa, sdtd, steam, totals, current, mod_versions, busy,
-               mod_report, mod_usage, suspect_counts)
+               conn_times, mod_report, mod_usage, suspect_counts)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -259,6 +259,12 @@ def analyse(conn) -> None:
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Trust analysis failed")
+    if config.IS_RUST:
+        try:   # typical connected times, to find bots (conn_times.py); measured only
+            conn_times.run_and_log(conn)
+        except Exception:  # noqa: BLE001
+            conn.rollback()
+            log.exception("Connected-time report failed")
     try:   # servers that inflate their own player count get Steam's (suspect_counts.py)
         suspect_counts.apply(conn)
     except Exception:  # noqa: BLE001

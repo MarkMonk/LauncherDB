@@ -252,6 +252,7 @@ ALTER TABLE ip_info ADD COLUMN IF NOT EXISTS block_looked_up_at TIMESTAMPTZ;
 -- Added 2026-12-09: restarts, reply times, name details, mod history, permanent totals.
 ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS rtt_ms           SMALLINT;  -- reply time from the scanner
 ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS list_longest     INTEGER;   -- longest connection, seconds
+ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS list_median      INTEGER;   -- median connection, seconds (Rust, conn_times.py)
 ALTER TABLE player_checks    ADD COLUMN IF NOT EXISTS list_first_group SMALLINT;  -- joined within 10 min of the longest
 ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS rtt_ms_sum       BIGINT;
 ALTER TABLE server_snapshots ADD COLUMN IF NOT EXISTS rtt_checks       INTEGER;

@@ -135,15 +135,17 @@ def record_check(cur, server_id: int, now: dt.datetime, steam_players, a2s_playe
         """
         INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players, online,
                                    queue, game_time, list_count, list_named, list_zero_time,
-                                   list_same_time, list_verdict, rtt_ms, list_longest, list_first_group)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                   list_same_time, list_verdict, rtt_ms, list_longest, list_first_group,
+                                   list_median)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT DO NOTHING
         """,
         (server_id, now, steam_players, a2s_players, max_players, online,
          t.queue if t else None, t.game_time if t else None,
          plist.count if plist else None, plist.named if plist else None,
          plist.zero_time if plist else None, plist.same_time if plist else None, list_verdict,
-         rtt_ms, plist.longest if plist else None, plist.first_group if plist else None),
+         rtt_ms, plist.longest if plist else None, plist.first_group if plist else None,
+         plist.median if plist and config.IS_RUST else None),
     )
     # Honest count: the server's own figure if its player list confirms it, otherwise the
     # lower of its own figure and Steam's (either can be inflated).

@@ -1897,3 +1897,38 @@ async def test_suspect_list_probe(conn, monkeypatch):
     assert rep["groups"]["control"]["answered_twice"] == 1
     assert rep["groups"]["single"]["answered"] == 0
     assert len(rep["per_server"]) == 3 and "secretname" not in json.dumps(rep)
+
+
+def test_connected_time_report(conn, monkeypatch):
+    from launcherdb import config, conn_times, db
+    from launcherdb.a2s import Player
+    from launcherdb.playerlist import ListSummary
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    short = ListSummary.of([Player("", 0, 60.0 * i) for i in range(1, 101)])      # median 50.5 min
+    long = ListSummary.of([Player("", 0, 3600.0 * 60 + i) for i in range(100)])   # 60 hours
+    assert short.median == 3030 and ListSummary.of([]).median is None
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM player_checks")
+        for ip, steam, plist in (("10.91.0.1", 95, short), ("10.91.0.2", 0, long)):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, current_name)
+                           VALUES ('dayz', %s, 1, now(), now(), 'times') RETURNING id""", (ip,))
+            sid = cur.fetchone()[0]
+            for h in range(4):
+                monkeypatch.setattr(config, "IS_RUST", h < 3)    # other games don't store it
+                db.record_check(cur, sid, now - dt.timedelta(hours=h), steam, 100, 200, True,
+                                "times", "m", "1", None, False, plist=plist)
+        cur.execute("SELECT count(list_median), count(*) FROM player_checks")
+        assert cur.fetchone() == (6, 8)
+    conn.commit()
+    r = conn_times.run_and_log(conn, now)
+    assert r["checks"] == 3 and r["groups"]["normal"]["above_h"]["3"] == [0, 0]
+    assert r["groups"]["suspect"]["above_h"]["48"] == [1, 100]
+    assert r["suspects"][0][:4] == ["10.91.0.2:1", 100, 0, 60.0]
+
+    # and it runs after each Rust check
+    from launcherdb import scan
+    ran = []
+    monkeypatch.setattr(config, "IS_RUST", True)
+    monkeypatch.setattr(conn_times, "run_and_log", lambda c: ran.append(1))
+    scan.analyse(conn)
+    assert ran == [1]

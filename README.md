@@ -315,6 +315,13 @@ re-judges the last 2 days of stored checks at start-up. Only counts are stored (
 Stats (`server_snapshots`, `daily_stats.players`) use the server's own count when its list
 confirms it, otherwise the lower of the two figures.
 
+### Rust connected times (measured only)
+
+Rust lists with bots do advance, so the DayZ rule doesn't fit. Since 22 Dec 2026 each Rust check
+stores the list's median connected time (`player_checks.list_median`, seconds; no names) and logs
+`LAUNCHERDB_CONNTIME_RUST`: that figure on servers Steam agrees with against servers it doesn't
+back, and how many of each lie above 3/6/12/24/48 hours (`conn_times.py`). No count changes.
+
 ### Excluded servers
 
 Servers named in Chinese characters are left out: they are not queried or stored, and each check
