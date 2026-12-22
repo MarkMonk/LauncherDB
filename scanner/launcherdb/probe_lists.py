@@ -14,7 +14,7 @@ Rust, Dec 2026: 62 servers claim about 3,100 players Steam doesn't show. Moving 
 point to real people Steam can't see (e.g. servers that let non-Steam clients in), not fakes.
 
 Only counts are logged (LAUNCHERDB_PROBE_PLAYERLISTS); no player names are stored or logged.
-Run once by the Rust scanner after start-up (meta 'probe_playerlists_rust_done').
+Run once by the Rust scanner after start-up (meta 'probe_playerlists_rust2_done').
 """
 from __future__ import annotations
 
@@ -29,9 +29,11 @@ from . import a2s, db, scan, suspect_counts
 
 log = logging.getLogger(__name__)
 
-META_KEY = "probe_playerlists_rust_done"
+META_KEY = "probe_playerlists_rust2_done"
 CONTROL = 15                       # busiest servers with no suspect sign and Steam agreeing
 CONTROL_MAX = 200                  # A2S lists stop at about 250 entries: keep to servers that fit
+PROBE_RATE = 5                     # servers queried per second
+PROBE_TRIES = 3
 PROBE_GAP = 90                     # seconds between the two rounds
 TIME_SLACK = 3                     # seconds a connected time may be off and still match
 
@@ -77,19 +79,28 @@ def times_matching(before: list[float], after: list[float], shift: float) -> int
     return n
 
 
-async def _round(servers) -> dict[int, tuple[int | None, list]]:
-    async def one(sid, ip, port):
-        try:
-            info = await a2s.query_info(ip, port)
-            scan.uncap_rust_counts(info)
-            players = await a2s.query_players(ip, port)
-            return sid, (info.players, players)
-        except Exception:  # noqa: BLE001
-            return sid, (None, [])
-    return dict(await asyncio.gather(*(one(sid, ip, port) for sid, ip, port, _ in servers)))
+async def _round(servers) -> dict[int, tuple[int | None, list, float]]:
+    """server_id -> (claimed, player list, when the list arrived). Paced and retried: the first
+    Rust run (22 Dec 2026) sent everything at once and half the second round got no answer."""
+    async def one(i, sid, ip, port):
+        await asyncio.sleep(i / PROBE_RATE)
+        for _ in range(PROBE_TRIES):
+            try:
+                info = await a2s.query_info(ip, port)
+                scan.uncap_rust_counts(info)
+                players = await a2s.query_players(ip, port)
+                return sid, (info.players, players, time.monotonic())
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(1)
+        return sid, (None, [], 0.0)
+    return dict(await asyncio.gather(*(one(i, sid, ip, port) for i, (sid, ip, port, _) in enumerate(servers))))
 
 
 def compare(servers, r1: dict, r2: dict, gap: float) -> dict:
+    """gap: seconds between rounds, used where a server's own two reply times aren't known."""
+    def gap_of(sid):
+        x, y = r1[sid], r2.get(sid, ())
+        return y[2] - x[2] if len(x) > 2 and len(y) > 2 and x[2] and y[2] else gap
     steam = {sid: st for sid, _, _, st in servers}
     claimed = [r1[s][0] for s in r1 if r1[s][0] is not None]
     answered = [s for s in r1 if r1[s][0] is not None]
@@ -97,8 +108,8 @@ def compare(servers, r1: dict, r2: dict, gap: float) -> dict:
     shared = []
     for rnd in (r1, r2):
         seen = Counter()
-        for sid, (_, pl) in rnd.items():
-            for n in {p.name.strip() for p in pl if p.name and p.name.strip()}:
+        for sid, reply in rnd.items():
+            for n in {p.name.strip() for p in reply[1] if p.name and p.name.strip()}:
                 seen[n] += 1
         total = sum(seen.values())
         shared.append(round(sum(c for c in seen.values() if c > 1) / total, 3) if total else None)
@@ -116,16 +127,17 @@ def compare(servers, r1: dict, r2: dict, gap: float) -> dict:
                 d = b[n] - a[n]
                 deltas.append(d)
                 kept += 1
-                if abs(d - gap) <= 20:
+                if abs(d - gap_of(sid)) <= 20:
                     grew_ok += 1
                 if d < 0:
                     went_back += 1
-    pairs = [([p.duration for p in r1[s][1]], [p.duration for p in r2[s][1]])
+    pairs = [([p.duration for p in r1[s][1]], [p.duration for p in r2[s][1]], gap_of(s))
              for s in answered if r1[s][1] and r2.get(s, (None, []))[1]]
-    timed = sum(len(x) for x, _ in pairs)
+    timed = sum(len(x) for x, _, _ in pairs)
     durations = [p.duration for sid in answered for p in r1[sid][1]]
     return {
         "servers": len(servers), "answered": len(answered),
+        "answered_twice": sum(1 for s in answered if r2.get(s, (None,))[0] is not None),
         "claimed": sum(claimed), "steam": sum(st or 0 for st in steam.values()),
         "list_entries": entries, "named": named,
         "names_shared_across_servers": shared,
@@ -134,8 +146,8 @@ def compare(servers, r1: dict, r2: dict, gap: float) -> dict:
         "time_grew_by_gap": round(grew_ok / kept, 3) if kept else None,
         "time_went_back": round(went_back / kept, 3) if kept else None,
         "median_time_change_s": round(statistics.median(deltas), 1) if deltas else None,
-        "any_time_advanced": round(sum(times_matching(x, y, gap) for x, y in pairs) / timed, 3) if timed else None,
-        "any_time_frozen": round(sum(times_matching(x, y, 0) for x, y in pairs) / timed, 3) if timed else None,
+        "any_time_advanced": round(sum(times_matching(x, y, g) for x, y, g in pairs) / timed, 3) if timed else None,
+        "any_time_frozen": round(sum(times_matching(x, y, 0) for x, y, _ in pairs) / timed, 3) if timed else None,
         "median_connected_min": round(statistics.median(durations) / 60, 1) if durations else None,
         "connected_under_1min": round(sum(1 for d in durations if d < 60) / len(durations), 3) if durations else None,
         "names_with_digits": round(sum(1 for sid in answered for p in r1[sid][1]

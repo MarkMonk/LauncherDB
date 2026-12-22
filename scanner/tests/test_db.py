@@ -1888,11 +1888,12 @@ async def test_suspect_list_probe(conn, monkeypatch):
 
     monkeypatch.setattr(a2s, "query_info", info)
     monkeypatch.setattr(a2s, "query_players", players)
-    monkeypatch.setattr(probe_lists, "PROBE_GAP", 1)
-    monkeypatch.setattr(probe_lists, "TIME_SLACK", 0.4)
+    monkeypatch.setattr(probe_lists, "PROBE_GAP", 5)
+    monkeypatch.setattr(probe_lists, "PROBE_TRIES", 1)
     rep = await probe_lists.run(conn)
     assert set(rep["groups"]) == {"10.90.0.1", "single", "control"}
     assert rep["groups"]["10.90.0.1"]["any_time_frozen"] == 1.0
     assert rep["groups"]["control"]["any_time_advanced"] == 1.0
+    assert rep["groups"]["control"]["answered_twice"] == 1
     assert rep["groups"]["single"]["answered"] == 0
     assert len(rep["per_server"]) == 3 and "secretname" not in json.dumps(rep)
