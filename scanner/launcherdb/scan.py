@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, hosting, ip_farms, list_guard, maps, names, pz,
+from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, flat_counts, hosting, ip_farms, list_guard, maps, names, pz,
                networks,
                playerlist, rdap, restarts, rust_tags, scum, scum_master, asa, sdtd, steam, totals, current, mod_versions, busy,
                conn_times, mod_report, mod_usage, suspect_counts)
@@ -253,6 +253,8 @@ def analyse(conn) -> None:
             if n:
                 log.info("Marked %d stored servers as excluded by name script", n)
         networks.evaluate(conn)
+        if config.IS_SCUM:   # player counts that never move (flat_counts.py)
+            flat_counts.evaluate(conn)
         if config.IS_DAYZ:   # ~20 never-populated servers per IP (ip_farms.py)
             ip_farms.evaluate(conn)
         analysis.run(conn)

@@ -1957,3 +1957,59 @@ def test_connected_time_report(conn, monkeypatch):
     monkeypatch.setattr(conn_times, "run_and_log", lambda c: ran.append(1))
     scan.analyse(conn)
     assert ran == [1]
+
+
+def test_flat_counts(conn):
+    from launcherdb import config, current, flat_counts, scan
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    h = dt.timedelta(hours=1)
+    series = {   # name: (slots, players at each 2-hourly check, newest first)
+        "flat": (128, [125 if i % 10 else 0 for i in range(40)]),            # now and then 0, else always 125
+        "over": (10, [128, 0, 126, 128, 0]),                                 # 128 players on 10 slots
+        "busy": (128, [90 + (i * 7) % 30 for i in range(40)]),
+        "full evenings": (64, [64 if i % 12 < 4 else 20 + i % 12 for i in range(40)]),
+        "small": (64, [2] * 40),
+        "new": (64, [50] * 20),                                              # flat, but under two days
+        "trusted": (64, [50] * 40),
+    }
+    ids = {}
+
+    def check(sid, at, slots, p):
+        cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, max_players, online)
+                       VALUES (%s, %s, %s, %s, true)""", (sid, at, p, slots))
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM player_checks")
+        for n, (name, (slots, ps)) in enumerate(series.items()):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, game_port, first_seen, last_seen, current_name,
+                               override) VALUES ('dayz', %s, 1, 1, now(), now(), %s, %s) RETURNING id""",
+                        (f"10.77.0.{n + 1}", name, "genuine" if name == "trusted" else None))
+            ids[name] = cur.fetchone()[0]
+            for i, p in enumerate(ps):
+                check(ids[name], now - 2 * i * h, slots, p)
+
+    def marked():
+        with conn.cursor() as c2:
+            c2.execute("SELECT current_name FROM servers WHERE excluded = 'flat_count'")
+            return {r[0] for r in c2.fetchall()}
+    conn.commit()
+    assert flat_counts.evaluate(conn, now) == {"marked": 2, "newly_marked": 2, "restored": 0}
+    assert marked() == {"flat", "over"}
+    current.refresh(conn, now)
+    with conn.cursor() as cur:
+        cur.execute("SELECT name FROM server_current WHERE server_id = ANY(%s)", (list(ids.values()),))
+        assert {r[0] for r in cur.fetchall()} == set(series) - {"flat", "over"}
+        for i in range(1, 60):                                               # its numbers start to move
+            check(ids["flat"], now + 2 * i * h, 128, 20 + (i * 7) % 60)
+    conn.commit()
+    r = flat_counts.evaluate(conn, now + 118 * h)
+    assert r["restored"] == 1 and marked() == {"over"}
+    # runs for SCUM only, as part of every analysis
+    ran = []
+    import pytest
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(flat_counts, "evaluate", lambda c: ran.append(1))
+        scan.analyse(conn)
+        assert ran == []
+        mp.setattr(config, "IS_SCUM", True)
+        scan.analyse(conn)
+        assert ran == [1]

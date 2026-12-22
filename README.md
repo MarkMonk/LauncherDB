@@ -339,6 +339,15 @@ stats. Japanese (kana) and Korean names are kept. A Japanese name written only i
 be told apart from Chinese, so it is left out too. The setting is `EXCLUDE_NAME_SCRIPTS` (default
 `han`; add `kana` or `hangul`, or set it empty to keep everything).
 
+### Flat player counts (SCUM)
+
+SCUM's list gives only a player number, so nothing can confirm it. Real busy servers go up and
+down: on 22 Dec 2026 no single number made up more than 13% of a real server's checks, while on
+six servers it made up 85-100%. `flat_counts.py` marks a server `excluded = 'flat_count'` when, over
+7 days, it averages 20+ players with one number in at least half of 20+ checks spanning two days,
+or when it claims more players than it has slots. It leaves the feed, charts and totals, its checks
+are still stored, and it returns by itself once its numbers move. A `genuine` override wins.
+
 ### Fake networks
 
 Some operators spread fake listings thinly across many IPs, staying under the farm threshold.
