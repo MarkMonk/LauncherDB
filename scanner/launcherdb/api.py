@@ -474,6 +474,98 @@ def launcher_servers(request: Request, game: str = "dayz"):
     return Response(body, media_type="application/json", headers=headers)
 
 
+HISTORY_SECONDS = int(os.environ.get("HISTORY_CACHE_SECONDS", "600"))
+HISTORY_PER_MINUTE = int(os.environ.get("HISTORY_PER_MINUTE", "60"))   # per visitor (in memory only)
+HISTORY_DAYS = (1, 7, 14)
+HISTORY_DAILY = 30
+_history: dict[tuple[str, int, int], tuple[float, bytes, str]] = {}
+_history_hits: dict[str, deque] = defaultdict(deque)
+_history_lock = threading.Lock()
+
+# The same count as the feed: the server's own figure when its player list confirms it, else
+# the lower of its own and Steam's. Everything comes from player_checks (kept 90 days), not
+# server_snapshots, so verdicts corrected later (playerlist.rejudge) show in the daily rows too.
+_HISTORY_COUNT = """coalesce(CASE WHEN list_verdict = 'confirmed' THEN a2s_players
+    ELSE LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players)) END, 0)"""
+
+
+def _history_doc(g: str, server_id: int, days: int, now: dt.datetime) -> dict:
+    seen = _one(g, """SELECT 1 AS ok FROM server_current
+                      WHERE server_id = %s AND (trust_score IS NULL OR trust_score >= %s)""",
+                (server_id, gamehub.FEED_MIN_TRUST))
+    if not seen:
+        raise HTTPException(404, "No such server in the launcher feed")
+    points = _rows(g, f"""
+        SELECT (extract(epoch FROM checked_at) * 1000)::bigint AS t, {_HISTORY_COUNT} AS players,
+               max_players, online
+        FROM player_checks WHERE server_id = %s AND checked_at > %s ORDER BY checked_at""",
+        (server_id, now - dt.timedelta(days=days)))
+    daily = _rows(g, f"""
+        SELECT (checked_at AT TIME ZONE 'UTC')::date AS date, round(avg({_HISTORY_COUNT}))::int AS avg,
+               max({_HISTORY_COUNT}) AS peak
+        FROM player_checks WHERE server_id = %s AND checked_at >= %s GROUP BY 1 ORDER BY 1""",
+        (server_id, dt.datetime.combine(now.date() - dt.timedelta(days=HISTORY_DAILY - 1), dt.time(),
+                                        dt.timezone.utc)))
+    peak = _one(g, f"SELECT max({_HISTORY_COUNT}) AS n FROM player_checks WHERE server_id = %s AND checked_at > %s",
+                (server_id, now - dt.timedelta(hours=24)))
+    return {
+        "id": server_id, "game": g,
+        # online: false only where the server didn't answer that check
+        "points": [{"t": r["t"], "players": r["players"], "maxPlayers": r["max_players"],
+                    **({} if r["online"] else {"online": False})} for r in points],
+        "daily": daily, "peak24h": peak["n"] if peak else None,
+    }
+
+
+@app.get("/v1/servers/{server_id}/history", tags=["launcher"], summary="Player history of one server, for launcher charts")
+def launcher_server_history(request: Request, server_id: int, game: str = "dayz", days: int = 7):
+    """Players over time for one server in the launcher feed. No key needed; cached 10 minutes
+    (ETag / 304 supported).
+
+    - `server_id`: the `id` from `/v1/servers`. Ids are only unique within a game, so pass the
+      same `game` as for the feed (dayz, scum, pz, asa).
+    - `days`: 1, 7 or 14: how far `points` go back (one per check). `daily` always covers up to
+      30 days (UTC), as far as our own checks go.
+
+    Counts are the feed's: inflated ones are already corrected. A point has `online: false` when
+    the server didn't answer that check."""
+    game = (game or "dayz").strip().lower()
+    if game not in FEED_GAMES:
+        raise HTTPException(404, f"No launcher feed for {game!r}; available: {', '.join(FEED_GAMES)}")
+    if days not in HISTORY_DAYS:
+        raise HTTPException(400, f"days must be one of: {', '.join(map(str, HISTORY_DAYS))}")
+    if not 0 < server_id < 2 ** 63:
+        raise HTTPException(404, "No such server in the launcher feed")
+    sender = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
+    mono = time.monotonic()
+    ck = (game, server_id, days)
+    with _history_lock:
+        q = _history_hits[sender]
+        while q and mono - q[0] > 60:
+            q.popleft()
+        if len(q) >= HISTORY_PER_MINUTE:
+            raise HTTPException(429, f"Rate limit: {HISTORY_PER_MINUTE} requests a minute", {"Retry-After": "60"})
+        q.append(mono)
+        if len(_history_hits) > 50000:
+            _history_hits.clear()
+        hit = _history.get(ck)
+    if hit is None or mono - hit[0] >= HISTORY_SECONDS:
+        now = dt.datetime.now(dt.timezone.utc)
+        doc = _history_doc(game, server_id, days, now)
+        # the ETag covers the data, not generatedAt, so an unchanged history stays a 304
+        etag = '"' + hashlib.sha1(json.dumps(doc, default=_json_default).encode()).hexdigest()[:20] + '"'
+        doc["generatedAt"] = int(now.timestamp() * 1000)
+        hit = (mono, json.dumps(doc, default=_json_default, separators=(",", ":")).encode(), etag)
+        with _history_lock:
+            if len(_history) > 5000:
+                _history.clear()
+            _history[ck] = hit
+    headers = {"ETag": hit[2], "Cache-Control": f"public, max-age={HISTORY_SECONDS}, s-maxage={HISTORY_SECONDS}"}
+    if _etag_matches(request, hit[2]):
+        return Response(status_code=304, headers=headers)
+    return Response(hit[1], media_type="application/json", headers=headers)
+
+
 @app.post("/v1/servers/mods", tags=["launcher"], status_code=202,
           summary="Mod lists reported by launchers (stored for review)")
 async def launcher_mod_report(request: Request):

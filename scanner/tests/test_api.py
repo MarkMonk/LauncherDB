@@ -426,3 +426,49 @@ def test_asa_launcher_feed(client):
     assert sq["battleye"] is None and sq["discord"] == {"code": "squirtle", "name": None}
     assert rental["passwordProtected"] is True and rental["pve"] is None and rental["platforms"] == []
     assert client.get("/v1/servers?game=asa", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+
+
+def test_public_server_history(client):
+    import psycopg
+
+    from launcherdb import api
+    api._history.clear(); api._history_hits.clear()
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    with psycopg.connect(URL) as c, c.cursor() as cur:
+        cur.execute("SELECT id, current_name FROM servers")
+        ids = {n.split()[0]: i for i, n in cur.fetchall()}
+        cur.execute("DELETE FROM player_checks")
+        for age, steam, own, online, verdict in (
+            (dt.timedelta(hours=1), 40, 42, True, "confirmed"), (dt.timedelta(hours=3), 5, 120, True, "fake"),
+            (dt.timedelta(hours=5), None, None, False, None), (dt.timedelta(days=3), 58, 58, True, None),
+            (dt.timedelta(days=10), 20, 20, True, None), (dt.timedelta(days=40), 60, 60, True, None),
+        ):
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players,
+                               max_players, online, list_verdict) VALUES (%s, %s, %s, %s, 60, %s, %s)""",
+                        (ids["Busy"], now - age, steam, own, online, verdict))
+    url = f"/v1/servers/{ids['Busy']}/history"
+    r = client.get(url)                                       # no key needed, 7 days by default
+    assert r.status_code == 200 and r.headers["cache-control"].startswith("public, max-age=600")
+    doc = r.json()
+    assert set(doc) == {"id", "game", "points", "daily", "peak24h", "generatedAt"} and doc["id"] == ids["Busy"]
+    assert [p["players"] for p in doc["points"]] == [58, 0, 5, 42]      # faked 120 counted as Steam's 5
+    assert [p.get("online") for p in doc["points"]] == [None, False, None, None]
+    assert doc["points"][-1] == {"t": int((now - dt.timedelta(hours=1)).timestamp() * 1000), "players": 42,
+                                 "maxPlayers": 60}
+    assert doc["peak24h"] == 42
+    peaks = {d["date"]: d["peak"] for d in doc["daily"]}
+    assert peaks[(now - dt.timedelta(days=10)).date().isoformat()] == 20 and max(peaks.values()) == 58
+    assert set(doc["daily"][0]) == {"date", "avg", "peak"}
+    assert len(client.get(url + "?days=14").json()["points"]) == 5
+    assert len(client.get(url + "?days=1").json()["points"]) == 3
+    etag = r.headers["etag"]
+    api._history.clear()                                      # rebuilt later: same data, same ETag
+    assert client.get(url, headers={"If-None-Match": "W/" + etag}).status_code == 304
+    assert client.get(url + "?days=30").status_code == 400
+    assert client.get(url + "?game=rust").status_code == 404
+    assert client.get("/v1/servers/999999/history").status_code == 404
+    assert client.get(f"/v1/servers/{ids['Quiet']}/history").status_code == 404   # trust 40: not in the feed
+    assert client.get(f"/v1/dayz/servers/{ids['Busy']}/history").status_code == 401  # keyed one unchanged
+    api._history_hits.clear()
+    codes = [client.get(url).status_code for _ in range(api.HISTORY_PER_MINUTE + 1)]
+    assert codes[-1] == 429 and set(codes[:-1]) == {200}
