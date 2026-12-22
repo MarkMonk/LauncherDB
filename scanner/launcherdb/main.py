@@ -146,6 +146,11 @@ def _history_catch_up(conn) -> None:
         log.exception("History catch-up failed")
 
 
+def extra_checks() -> list[CronTrigger]:
+    return [CronTrigger.from_crontab(c.strip(), timezone="UTC")
+            for c in config.EXTRA_CHECKS_CRON.split(";") if c.strip()]
+
+
 def serve() -> None:
     if not config.STEAM_API_KEY:
         raise SystemExit("STEAM_API_KEY is not set")
@@ -169,6 +174,11 @@ def serve() -> None:
                   args=["full"], id="full", max_instances=1, coalesce=True)
     sched.add_job(_run, CronTrigger.from_crontab(config.LIGHT_CHECK_CRON, timezone="UTC"),
                   args=["light"], id="light", max_instances=1, coalesce=True)
+    extra = extra_checks()
+    for i, trigger in enumerate(extra):
+        sched.add_job(_run, trigger, args=["light"], id=f"light-extra-{i}", max_instances=1, coalesce=True)
+    if extra:
+        log.info("Extra light checks: '%s' (UTC)", config.EXTRA_CHECKS_CRON)
     if config.STATUS_EVERY_MIN > 0:
         sched.add_job(status.log_status, "interval", minutes=config.STATUS_EVERY_MIN, id="status",
                       max_instances=1, coalesce=True, next_run_time=dt.datetime.now(dt.timezone.utc))

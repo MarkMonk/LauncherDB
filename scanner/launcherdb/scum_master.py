@@ -208,7 +208,7 @@ class StaleList(Exception):
 STALE_PREFIX = "list stale"
 _prev_fp: str | None = None       # fingerprint of the list used at the previous check
 _prev_at: str | None = None       # when that list was taken
-_seen: collections.deque = collections.deque(maxlen=6)   # fingerprints of every reply, per check
+_seen: collections.deque = collections.deque(maxlen=24)   # fingerprints of every reply, per check (12 h)
 
 
 META_KEY = "scum_list_fingerprints"
@@ -261,7 +261,7 @@ async def _one(addr: str) -> tuple[str, bytes, list[Record], list]:
 async def fetch() -> list[Record]:
     """The full list, asking every proxy at once. On 20 Dec 2026 proxy-2 kept serving the same
     snapshot for 14 hours (same 4,903 records, same player counts at every check), so a reply
-    any proxy already gave in the last 6 checks is not trusted: a new one is used (the biggest
+    any proxy already gave in the last 24 checks (12 hours) is not trusted: a new one is used (the biggest
     if several are new); if no reply is new the check is refused as stale (StaleList), so the
     API keeps the previous data and no repeated history is written. The first check after a
     restart has nothing to compare with and takes the biggest reply."""

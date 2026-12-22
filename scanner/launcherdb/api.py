@@ -10,7 +10,7 @@ POST /v1/admin/keys.
 
 Limits per key: per_minute and per_day (api_keys), counted in memory and saved to
 api_usage every minute. Answers carry an ETag; send it back in If-None-Match to get a
-304 when nothing changed (the data changes once per check, every 2 hours).
+304 when nothing changed (the data changes once per check, every 2 hours; SCUM every 30 minutes).
 
 Data comes from server_current (rebuilt after every check), check_totals and the daily
 tables of each game's schema (DayZ: public, Rust: rust, 7 Days to Die: sdtd, SCUM: scum,
@@ -370,7 +370,7 @@ app = FastAPI(
     title="LauncherDB API",
     version="1.0",
     description=(
-        "Game servers (DayZ, Rust, 7 Days to Die, SCUM) and DayZ mods, checked every 2 hours, with fake, "
+        "Game servers (DayZ, Rust, 7 Days to Die, SCUM) and DayZ mods, checked every 2 hours (SCUM every 30 minutes), with fake, "
         "farm and duplicate listings removed and honest player counts. Send your key in the `X-API-Key` "
         "header. Answers carry an ETag: send it back in `If-None-Match` and you get 304 when nothing changed."
         "\n\n**Data credit.** "

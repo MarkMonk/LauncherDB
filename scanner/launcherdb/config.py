@@ -89,6 +89,11 @@ STARTUP_IMPORTS_DELAY_MIN = float(os.environ.get("STARTUP_IMPORTS_DELAY_MIN", _S
 # Schedules (cron syntax, UTC).
 FULL_SCAN_CRON = os.environ.get("FULL_SCAN_CRON", "7 4 * * *")
 LIGHT_CHECK_CRON = os.environ.get("LIGHT_CHECK_CRON", "37 */2 * * *")
+# More light checks between the scheduled ones, for games where a check is quick (cron lines
+# separated by ";", empty = none). SCUM's check is one master-list download and takes about 20
+# seconds: with its :22 (odd hours) checks and the 08:52 full scan these make one every 30 minutes.
+_EXTRA_CHECKS = {"scum": "22 */2 * * *; 52 0-7,9-23 * * *"}
+EXTRA_CHECKS_CRON = os.environ.get("EXTRA_CHECKS_CRON", _EXTRA_CHECKS.get(GAME, ""))
 RUN_FULL_SCAN_ON_START = os.environ.get("RUN_FULL_SCAN_ON_START", "1") == "1"
 
 # Servers whose names use these scripts are left out (counted, not stored). Comma list of

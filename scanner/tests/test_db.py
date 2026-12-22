@@ -1695,7 +1695,32 @@ def test_list_guard(conn):
                            VALUES ('light', %s, %s, %s)""", (now - (1.5 - 0.5 * i) * h, now - (1.5 - 0.5 * i) * h,
                                                             str(e.value)))
     conn.commit()
+    with pytest.raises(list_guard.IncompleteList):   # three in 90 minutes: too soon (30-minute checks)
+        list_guard.check(conn, "light", 5301)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE scan_runs SET started_at = started_at - interval '4 hours'")
+    conn.commit()
     list_guard.check(conn, "light", 5301)
+
+
+def test_scum_is_checked_every_30_minutes(monkeypatch):
+    from apscheduler.triggers.cron import CronTrigger
+
+    from launcherdb import config, main
+    monkeypatch.setattr(config, "EXTRA_CHECKS_CRON", config._EXTRA_CHECKS["scum"])
+    crons = main.extra_checks() + [CronTrigger.from_crontab(c, timezone="UTC")
+                                   for c in ("22 1-23/2 * * *", "52 8 * * *")]     # light and full
+    day = dt.datetime(2026, 12, 23, tzinfo=dt.timezone.utc)
+    times = []
+    for c in crons:
+        t = c.get_next_fire_time(None, day)
+        while t < day + dt.timedelta(days=1):
+            times.append(t)
+            t = c.get_next_fire_time(t, t + dt.timedelta(seconds=1))
+    times.sort()
+    assert len(times) == 48 and {b - a for a, b in zip(times, times[1:])} == {dt.timedelta(minutes=30)}
+    monkeypatch.setattr(config, "EXTRA_CHECKS_CRON", "")
+    assert main.extra_checks() == []
 
 
 def test_list_health(conn):

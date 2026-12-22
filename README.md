@@ -315,6 +315,14 @@ re-judges the last 2 days of stored checks at start-up. Only counts are stored (
 Stats (`server_snapshots`, `daily_stats.players`) use the server's own count when its list
 confirms it, otherwise the lower of the two figures.
 
+### Extra light checks
+
+`EXTRA_CHECKS_CRON` (cron lines separated by `;`) adds light checks between the scheduled ones. On
+trial since 22 Dec 2026 for SCUM only, whose whole check is one list download (about 20 seconds):
+a check every 30 minutes (:22 and :52). Set it to an empty value to switch them off. Things that
+counted checks now go by time too: a short list is accepted as real only after 3 refusals over
+4+ hours, and SCUM's frozen-list guard remembers 12 hours of lists.
+
 ### Rust connected times (measured only)
 
 Rust lists with bots do advance, so the DayZ rule doesn't fit. Since 22 Dec 2026 each Rust check
@@ -460,7 +468,7 @@ answer web requests.
   "per_day": 10000}`; the key is shown once. Revoke: `DELETE /v1/admin/keys/{id}`.
 - **Limits.** Per key per minute and per day; usage is saved to `api_usage` every minute.
 - **Caching.** Answers are cached 60 s and carry an `ETag`; send it in `If-None-Match` to get
-  `304 Not Modified`. Data changes once per check (every 2 hours).
+  `304 Not Modified`. Data changes once per check (every 2 hours; SCUM every 30 minutes).
 - **Data.** `server_current` (each game's schema) holds every visible server as of the latest
   check with its honest player count, rebuilt after every check: the API never searches
   `player_checks` for the list. Visible = not a farm listing, fake network, excluded name,
