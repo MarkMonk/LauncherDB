@@ -312,7 +312,7 @@ def test_scum_launcher_feed(client):
 
     again = client.get("/v1/servers?game=scum", headers={"If-None-Match": r.headers["etag"]})
     assert again.status_code == 304
-    assert client.get("/v1/servers?game=rust").status_code == 404
+    assert client.get("/v1/servers?game=conan").status_code == 404
     assert json.loads(client.get("/v1/servers").content).get("modNames") is not None   # DayZ unchanged
 
 
@@ -465,10 +465,75 @@ def test_public_server_history(client):
     api._history.clear()                                      # rebuilt later: same data, same ETag
     assert client.get(url, headers={"If-None-Match": "W/" + etag}).status_code == 304
     assert client.get(url + "?days=30").status_code == 400
-    assert client.get(url + "?game=rust").status_code == 404
+    assert client.get(url + "?game=conan").status_code == 404
+    assert client.get("/v1/servers/999999/history?game=rust").status_code == 404
     assert client.get("/v1/servers/999999/history").status_code == 404
     assert client.get(f"/v1/servers/{ids['Quiet']}/history").status_code == 404   # trust 40: not in the feed
     assert client.get(f"/v1/dayz/servers/{ids['Busy']}/history").status_code == 401  # keyed one unchanged
     api._history_hits.clear()
     codes = [client.get(url).status_code for _ in range(api.HISTORY_PER_MINUTE + 1)]
     assert codes[-1] == 429 and set(codes[:-1]) == {200}
+
+
+def test_rust_and_7dtd_launcher_feeds(client):
+    import json
+
+    from launcherdb import api, config, db, gamehub, rust_tags
+    kw = "mp200,cp150,qp12,v2636,^m^v,^o^z,EU,born1795712288,gmsoftcore,ts16"
+    parsed = rust_tags.parse(kw, "Big 2x | EU")
+    assert parsed.team_limit == 16 and "team:16" in parsed.tags
+    rows = {
+        "rust": [("Big 2x | EU", 150, parsed.tags, 90, True, None), ("Plain", 10, [], 80, True, None),
+                 ("Shady", 99, [], 20, True, None), ("Gone", 0, [], 90, False, None)],
+        "sdtd": [("Undead 7", 9, ["language:english", "difficulty:3", "pvp:no_killing", "eac"], 90, True, "{}"),
+                 ("No rules", 2, [], 90, True, None)],
+    }
+    ids = {}
+    try:
+        for n, (schema, servers) in enumerate(rows.items()):
+            config.DB_SCHEMA = schema
+            c = db.connect()
+            db.init_schema(c)
+            with c.cursor() as cur:
+                cur.execute("DELETE FROM server_current")
+                for i, (name, players, tags, trust, online, settings) in enumerate(servers):
+                    ip = f"10.6.{n}.{i + 1}"
+                    cur.execute("DELETE FROM servers WHERE ip = %s", (ip,))
+                    cur.execute("""INSERT INTO servers (game, ip, query_port, game_port, first_seen, last_seen, current_name)
+                                   VALUES (%s, %s, 28017, 28015, now(), now(), %s) RETURNING id""", (schema, ip, name))
+                    ids[name] = cur.fetchone()[0]
+                    cur.execute("""INSERT INTO server_current (server_id, checked_at, name, ip, game_port, query_port,
+                                       map, online, players, max_players, queue, version, password, official, tags,
+                                       trust_score, country, settings, wiped_at, rtt_ms)
+                                   VALUES (%s, now(), %s, %s, 28015, 28017, 'Map', %s, %s, 200, 12, '2636', false,
+                                           false, %s, %s, 'DE', %s, %s, 30)""",
+                                (ids[name], name, ip, online, players, tags, trust, settings, parsed.born))
+                    cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players,
+                                       max_players, online) VALUES (%s, now(), %s, %s, 200, true)""",
+                                (ids[name], players, players))
+            c.commit()
+            c.close()
+    finally:
+        config.DB_SCHEMA = "public"
+    for g in ("rust", "7dtd"):
+        api._feeds[g]["at"] = 0
+    api._history.clear(); api._history_hits.clear()
+
+    doc = json.loads(client.get("/v1/servers?game=rust").content)
+    assert doc["game"] == "rust" and [s["name"] for s in doc["servers"]] == ["Big 2x | EU", "Plain"]
+    big, plain = doc["servers"]
+    assert big["address"] == "10.6.0.1:28015" and big["queryPort"] == 28017 and big["queue"] == 12
+    assert big["rust"] == {"lastWipe": 1795712288000, "wipeCycle": "monthly", "teamLimit": 16, "gatherRate": 2,
+                           "modes": ["vanilla", "softcore", "modded"], "region": "EU", "queue": 12}
+    assert plain["rust"]["teamLimit"] is None and plain["rust"]["gatherRate"] is None and plain["rust"]["modes"] == []
+
+    doc = json.loads(client.get("/v1/servers?game=7dtd").content)
+    undead, norules = doc["servers"]
+    assert doc["game"] == "7dtd" and undead["difficulty"] == 3 and undead["pvpMode"] == "no_killing"
+    assert (undead["eac"], undead["crossplay"], undead["language"]) == (True, False, "english")
+    assert (norules["eac"], norules["crossplay"], norules["modded"], norules["difficulty"]) == (None,) * 4
+    for g, name, n in (("rust", "Big 2x | EU", 150), ("7dtd", "Undead 7", 9)):
+        h = client.get(f"/v1/servers/{ids[name]}/history?game={g}")
+        assert h.status_code == 200 and h.json()["peak24h"] == n and h.json()["game"] == g
+    assert client.get(f"/v1/servers/{ids['Shady']}/history?game=rust").status_code == 404
+    assert [gamehub.gather_rate(x) for x in ("EU x10 Solo", "1.5x fun", "Max 3", "Rusty 1000x")] == [10, 1.5, None, 1000]

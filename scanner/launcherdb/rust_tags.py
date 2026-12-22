@@ -5,6 +5,7 @@ A Rust server's keywords look like
   mp / cp / qp   max players / current players / queue
   born           last wipe (Unix time): the save was created then
   v / cs         network protocol / build
+  ts             team size limit (0 = none)
   pt             transport (rak, sw); st status (ok, rst = restarting); h assembly hash
   gm             game mode (vanilla, softcore, hardcore, ...)
   ^x^y...        browser tags in compressed form (^w weekly, ^o Oxide, ^z modded, ...);
@@ -35,7 +36,7 @@ WIPE_SCHEDULES = ("monthly", "biweekly", "weekly")
 DIFFICULTIES = ("vanilla", "hardcore", "softcore")
 REGIONS = ("NA", "SA", "EU", "WA", "EA", "OC", "AF")
 _KNOWN = set(COMPRESSED.values())
-_NUM = re.compile(r"^(mp|cp|qp|v|cs|born)(\d+)$")
+_NUM = re.compile(r"^(mp|cp|qp|v|cs|ts|born)(\d+)$")
 _OFFICIAL_NAME = re.compile(r"^\W*(\[[^\]]*\]\s*)?facepunch\b", re.I)
 
 
@@ -49,6 +50,7 @@ class RustTags:
     queue: int | None = None
     born: dt.datetime | None = None        # last wipe
     protocol: int | None = None
+    team_limit: int | None = None
     build: int | None = None
     game_mode: str | None = None
     wipe_schedule: str | None = None
@@ -87,6 +89,8 @@ def parse(raw: str | None, name: str | None = None) -> RustTags:
                 t.queue = val
             elif key == "v":
                 t.protocol = val
+            elif key == "ts" and val <= 9999:
+                t.team_limit = val
             elif key == "cs":
                 t.build = val
             elif key == "born" and 1_300_000_000 < val < 4_000_000_000:
@@ -113,5 +117,6 @@ def parse(raw: str | None, name: str | None = None) -> RustTags:
     t.modded = bool({"modded", "oxide", "carbon"} & set(t.labels))
     t.pve = "pve" in t.labels
     t.official = t.official or bool(name and _OFFICIAL_NAME.search(name))
-    t.tags = t.labels + ([t.region] if t.region else []) + ([f"gm:{t.game_mode}"] if t.game_mode else [])
+    t.tags = t.labels + ([t.region] if t.region else []) + ([f"gm:{t.game_mode}"] if t.game_mode else []) \
+        + ([f"team:{t.team_limit}"] if t.team_limit is not None else [])
     return t

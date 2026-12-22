@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 
 from . import busy, discord_invites, restarts
 
@@ -348,4 +349,111 @@ def asa_out(r: dict) -> dict:
 
 def build_asa(servers: list[dict], now: dt.datetime, attribution: dict) -> dict:
     return {"game": "asa", "generatedAt": _ms(now), "servers": [asa_out(r) for r in servers],
+            "source": "LauncherDB", "attribution": attribution}
+
+
+# Rust: the common fields, plus a "rust" object with exactly the fields GameHub's own tag reader
+# makes (RustServerInfo in packages/games/src/rust.ts), so its Rust page can use the feed as is.
+_COMMON = """c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c.map, c.players, c.max_players,
+       c.queue, c.version, c.country, c.password, c.official, c.tags, c.trust_score, c.wipe_date, c.wiped_at,
+       c.restart_every_min, c.restart_at_min, c.rtt_ms, c.last_populated, c.typical_players, c.discord,
+       c.settings IS NOT NULL AS has_settings,
+       d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
+       d.online AS discord_online, d.status AS discord_status
+FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
+WHERE c.online AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
+ORDER BY c.players DESC NULLS LAST, c.server_id"""
+RUST_SQL = SDTD_SQL = "SELECT " + _COMMON
+
+RUST_CYCLES = ("weekly", "biweekly", "monthly")
+RUST_MODES = ("vanilla", "pve", "hardcore", "softcore", "roleplay", "creative", "modded", "premium")
+RUST_REGIONS = ("NA", "SA", "EU", "WA", "EA", "OC", "AF")
+_RATE = re.compile(r"(?:^|[^\w.])(\d{1,4}(?:\.\d)?)\s*x(?![a-z])|(?:^|\W)x\s?(\d{1,4})(?!\d)", re.I)
+
+
+def gather_rate(name: str | None) -> float | None:
+    """'2x', 'x10' or '1.5x' in a server name, read the way GameHub does."""
+    m = _RATE.search(name or "")
+    if not m:
+        return None
+    v = float(m.group(1) or m.group(2))
+    return None if not 0 < v <= 10000 else int(v) if v == int(v) else v
+
+
+def _tag_value(tags: list[str], prefix: str) -> str | None:
+    return next((t[len(prefix):] for t in tags if t.startswith(prefix)), None)
+
+
+def _common_out(r: dict, now: dt.datetime | None) -> dict:
+    out = {
+        "id": r["server_id"],
+        "address": f"{r['ip']}:{r['game_port'] or r['query_port']}",
+        "queryPort": r["query_port"],
+        "name": r["name"],
+        "map": r["map"],
+        "players": r["players"] or 0,
+        "maxPlayers": r["max_players"] or 0,
+        "version": r["version"],
+        "country": r["country"],
+        "region": region(r["country"], r["rtt_ms"]),
+        "passwordProtected": r["password"],
+        "trust": r["trust_score"],
+        "wipeDate": r["wipe_date"].isoformat() if r["wipe_date"] else None,
+        "restartEveryMin": r["restart_every_min"],
+        "nextRestartAt": _ms(restarts.next_restart(r["restart_every_min"], r["restart_at_min"], now))
+        if r["restart_every_min"] and r["restart_at_min"] is not None and now else None,
+        "discord": discord_out(r),
+        "lastPopulated": _ms(r["last_populated"]),
+        "tags": r["tags"] or [],
+    }
+    if r.get("typical_players"):
+        out["typicalPlayers"] = r["typical_players"]
+        out["busiestHourUtc"] = busy.busiest_hour_utc(r["typical_players"])
+    return out
+
+
+def rust_out(r: dict, now: dt.datetime | None = None) -> dict:
+    tags = r["tags"] or []
+    mode = _tag_value(tags, "gm:")
+    modes = [m for m in RUST_MODES if m in tags or (m == mode and m in ("softcore", "hardcore"))]
+    team = _tag_value(tags, "team:")
+    return _common_out(r, now) | {
+        "official": bool(r["official"]),
+        "queue": r["queue"] or 0,
+        "rust": {
+            "lastWipe": _ms(r["wiped_at"]),
+            "wipeCycle": next((c for c in RUST_CYCLES if c in tags), None),
+            "teamLimit": int(team) if team and team.isdigit() else None,
+            "gatherRate": gather_rate(r["name"]) or (1 if "vanilla" in modes else None),
+            "modes": modes,
+            "region": next((x for x in RUST_REGIONS if x in tags), None),
+            "queue": r["queue"] or 0,
+        },
+    }
+
+
+def build_rust(servers: list[dict], now: dt.datetime, attribution: dict) -> dict:
+    return {"game": "rust", "generatedAt": _ms(now), "servers": [rust_out(r, now) for r in servers],
+            "source": "LauncherDB", "attribution": attribution}
+
+
+def sdtd_out(r: dict, now: dt.datetime | None = None) -> dict:
+    """7 Days to Die: its settings come from the server's rules (sdtd.py); null when it never sent any."""
+    tags = r["tags"] or []
+    diff = _tag_value(tags, "difficulty:")
+
+    def flag(t: str) -> bool | None:
+        return True if t in tags else False if r["has_settings"] else None
+    return _common_out(r, now) | {
+        "difficulty": int(diff) if diff and diff.lstrip("-").isdigit() else None,
+        "pvpMode": _tag_value(tags, "pvp:"),
+        "language": _tag_value(tags, "language:"),
+        "eac": flag("eac"),
+        "crossplay": flag("crossplay"),
+        "modded": flag("modded"),
+    }
+
+
+def build_sdtd(servers: list[dict], now: dt.datetime, attribution: dict) -> dict:
+    return {"game": "7dtd", "generatedAt": _ms(now), "servers": [sdtd_out(r, now) for r in servers],
             "source": "LauncherDB", "attribution": attribution}

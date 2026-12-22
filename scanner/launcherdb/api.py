@@ -416,7 +416,7 @@ _reports: dict[str, deque] = defaultdict(deque)
 _feed_lock = threading.Lock()
 
 
-FEED_GAMES = ("dayz", "scum", "pz", "asa")
+FEED_GAMES = ("dayz", "scum", "pz", "asa", "rust", "7dtd")
 _feeds: dict[str, dict] = {g: {"at": 0.0, "body": b"", "etag": ""} for g in FEED_GAMES}
 
 
@@ -436,6 +436,12 @@ def _feed_body(game: str = "dayz") -> tuple[bytes, str]:
         elif game == "asa":
             servers = _rows("asa", gamehub.ASA_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
             doc = gamehub.build_asa(servers, now, ATTRIBUTION)
+        elif game == "rust":
+            servers = _rows("rust", gamehub.RUST_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
+            doc = gamehub.build_rust(servers, now, ATTRIBUTION)
+        elif game == "7dtd":
+            servers = _rows("7dtd", gamehub.SDTD_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
+            doc = gamehub.build_sdtd(servers, now, ATTRIBUTION)
         else:
             servers = _rows("dayz", gamehub.SERVERS_SQL, {"min_trust": gamehub.FEED_MIN_TRUST})
             ids = sorted({m for r in servers for m in (r["mod_ids"] or [])})
@@ -447,7 +453,7 @@ def _feed_body(game: str = "dayz") -> tuple[bytes, str]:
         return body, etag
 
 
-@app.get("/v1/servers", tags=["launcher"], summary="Servers for launchers (GameHub format): DayZ, SCUM, Project Zomboid or ARK: Survival Ascended")
+@app.get("/v1/servers", tags=["launcher"], summary="Servers for launchers (GameHub format): DayZ, Rust, 7 Days to Die, SCUM, Project Zomboid or ARK: Survival Ascended")
 def launcher_servers(request: Request, game: str = "dayz"):
     """Every visible server in the GameHub launcher's format. No key needed; built once a
     minute and cached by Cloudflare (ETag / 304 supported).
@@ -462,6 +468,10 @@ def launcher_servers(request: Request, game: str = "dayz"):
       (empty password-protected rentals left out): map, build, official, PvE, password, BattlEye,
       platforms, cluster, in-game day, CurseForge mod IDs. ARK servers can't be queried by
       address, so this is all a launcher gets; other hosts' servers aren't covered.
+    - `game=rust`: address, queue, official, password, plus `rust`: last wipe, wipe cycle, team
+      limit, gather rate (from the name), modes and region.
+    - `game=7dtd`: address, world, difficulty, PvP mode, language, EAC, crossplay, modded
+      (null when the server never sent its settings).
 
     Fields: see launcherdb/gamehub.py."""
     game = (game or "dayz").strip().lower()
@@ -523,7 +533,7 @@ def launcher_server_history(request: Request, server_id: int, game: str = "dayz"
     (ETag / 304 supported).
 
     - `server_id`: the `id` from `/v1/servers`. Ids are only unique within a game, so pass the
-      same `game` as for the feed (dayz, scum, pz, asa).
+      same `game` as for the feed (dayz, rust, 7dtd, scum, pz, asa).
     - `days`: 1, 7 or 14: how far `points` go back (one per check). `daily` always covers up to
       30 days (UTC), as far as our own checks go.
 
