@@ -1857,3 +1857,42 @@ def test_bm_candidates_respect_min_peak(conn, monkeypatch):
     monkeypatch.setattr(config, "BM_MIN_PEAK", 10)
     got = {k[0] for k in battlemetrics.candidates(conn)}
     assert "10.5.0.2" in got and "10.5.0.1" not in got
+
+
+@pytest.mark.asyncio
+async def test_suspect_list_probe(conn, monkeypatch):
+    import json
+    from launcherdb import a2s, probe_lists
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM player_checks")
+        for ip, port, steam in (("10.90.0.1", 1, 0), ("10.90.0.1", 2, 0), ("10.90.0.2", 1, 0), ("10.90.0.3", 1, 60)):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, current_name)
+                           VALUES ('dayz', %s, %s, now(), now(), 'probe') RETURNING id""", (ip, port))
+            sid = cur.fetchone()[0]
+            for h in range(8):
+                cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                               VALUES (%s, %s, %s, 60, true)""", (sid, now - dt.timedelta(hours=h), steam))
+    conn.commit()
+    calls = {}
+
+    async def info(ip, port, timeout=2.5):
+        if ip == "10.90.0.2":
+            raise TimeoutError
+        return a2s.ServerInfo("x", "m", "rust", "Rust", 0, 60, 100, 0, "d", "l", False, True, "1")
+
+    async def players(ip, port, timeout=2.5):
+        n = calls[(ip, port)] = calls.get((ip, port), 0) + 1
+        moved = 0.0 if ip == "10.90.0.1" else 0.0 if n == 1 else probe_lists.PROBE_GAP
+        return [a2s.Player(f"secretname{i}", 0, 100.0 + 200 * i + moved) for i in range(60)]
+
+    monkeypatch.setattr(a2s, "query_info", info)
+    monkeypatch.setattr(a2s, "query_players", players)
+    monkeypatch.setattr(probe_lists, "PROBE_GAP", 1)
+    monkeypatch.setattr(probe_lists, "TIME_SLACK", 0.4)
+    rep = await probe_lists.run(conn)
+    assert set(rep["groups"]) == {"10.90.0.1", "single", "control"}
+    assert rep["groups"]["10.90.0.1"]["any_time_frozen"] == 1.0
+    assert rep["groups"]["control"]["any_time_advanced"] == 1.0
+    assert rep["groups"]["single"]["answered"] == 0
+    assert len(rep["per_server"]) == 3 and "secretname" not in json.dumps(rep)

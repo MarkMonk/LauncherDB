@@ -185,7 +185,7 @@ def serve() -> None:
         at = max(dt.datetime(2026, 12, 20, 17, 30, tzinfo=dt.timezone.utc),
                  dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3))
         sched.add_job(scum_cleanup.run_once, "date", id="scum-cleanup", run_date=at)
-    if config.IS_DAYZ:   # one-off look at suspect player lists (probe_lists.py); does nothing once done
+    if config.IS_RUST:   # one-off look at suspect player lists (probe_lists.py); does nothing once done
         from . import probe_lists
         sched.add_job(probe_lists.run_once, "date", id="probe-playerlists",
                       run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3))

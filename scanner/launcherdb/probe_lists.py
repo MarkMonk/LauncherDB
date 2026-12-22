@@ -1,17 +1,20 @@
-"""One-off look at DayZ servers whose own player counts are far above Steam's (Dec 2026).
+"""One-off look at servers whose own player counts are far above Steam's.
 
-On 21 Dec 2026 two addresses (195.208.126.193, 195.208.127.100) had 25 servers each, all
-claiming 100-127 of 127 players while Steam showed far fewer, and their player lists were good
-enough for playerlist.verdict() to call them 'confirmed'. This queries every server on the
-suspect addresses, BLACKLINE (already marked as inflated) and some busy unsuspected servers as
-a control, twice, PROBE_GAP seconds apart, and compares the player lists. Real players:
+Queries every suspect server (suspect_counts.find) and some busy servers Steam agrees with as a
+control, twice, PROBE_GAP seconds apart, and compares the player lists. Real players:
 
 - can't be on two servers at the same moment (names shared between servers, same round);
 - stay connected between rounds, and their connected time grows by about the gap;
 - turn over a little in 90 seconds, not wholesale.
 
+History: DayZ, 21 Dec 2026. 195.208.126.193 and 195.208.127.100 claimed 100-127 players on each
+server with Steam at 0; connected times were frozen, every name had digits and 36 names were on
+both addresses at once. That led to the named-list rule in playerlist.verdict().
+Rust, Dec 2026: 62 servers claim about 3,100 players Steam doesn't show. Moving lists there would
+point to real people Steam can't see (e.g. servers that let non-Steam clients in), not fakes.
+
 Only counts are logged (LAUNCHERDB_PROBE_PLAYERLISTS); no player names are stored or logged.
-Run once by the DayZ scanner after start-up (meta 'probe_playerlists_done').
+Run once by the Rust scanner after start-up (meta 'probe_playerlists_rust_done').
 """
 from __future__ import annotations
 
@@ -22,42 +25,63 @@ import statistics
 import time
 from collections import Counter
 
-from . import a2s, db
+from . import a2s, db, scan, suspect_counts
 
 log = logging.getLogger(__name__)
 
-META_KEY = "probe_playerlists_done"
-SUSPECT_IPS = ["195.208.126.193", "195.208.127.100", "94.247.213.212"]
-MARKED_IPS = ["185.125.216.184"]   # BLACKLINE: marked inflated on 18 Dec
-CONTROL = 12                       # busiest servers with no suspect sign and Steam agreeing
+META_KEY = "probe_playerlists_rust_done"
+CONTROL = 15                       # busiest servers with no suspect sign and Steam agreeing
+CONTROL_MAX = 200                  # A2S lists stop at about 250 entries: keep to servers that fit
 PROBE_GAP = 90                     # seconds between the two rounds
+TIME_SLACK = 3                     # seconds a connected time may be off and still match
 
 
 def _servers(cur) -> dict[str, list[tuple[int, str, int, int | None]]]:
-    """group -> [(server_id, ip, query_port, steam_players at the latest check)]"""
+    """group -> [(server_id, ip, query_port, steam_players at the latest check)]. Suspect IPs with
+    two or more servers are a group each; the rest are together in 'single'."""
+    suspects = [r["id"] for r in suspect_counts.find(cur)]
+    cur.execute("""
+        SELECT s.id, host(s.ip), s.query_port,
+               (SELECT pc.steam_players FROM player_checks pc WHERE pc.server_id = s.id
+                ORDER BY pc.checked_at DESC LIMIT 1)
+        FROM servers s WHERE s.id = ANY(%s) ORDER BY s.ip, s.query_port""", (suspects,))
+    rows = cur.fetchall()
+    per_ip = Counter(r[1] for r in rows)
     out: dict[str, list] = {}
-    q = """SELECT s.id, host(s.ip), s.query_port,
-                  (SELECT pc.steam_players FROM player_checks pc WHERE pc.server_id = s.id
-                   ORDER BY pc.checked_at DESC LIMIT 1)
-           FROM servers s WHERE host(s.ip) = %s AND s.last_seen > now() - interval '1 day'"""
-    for ip in SUSPECT_IPS + MARKED_IPS:
-        cur.execute(q, (ip,))
-        out[ip] = cur.fetchall()
+    for r in rows:
+        out.setdefault(r[1] if per_ip[r[1]] > 1 else "single", []).append(r)
     cur.execute("""
         SELECT s.id, host(s.ip), s.query_port, pc.steam_players
         FROM player_checks pc JOIN servers s ON s.id = pc.server_id
         WHERE pc.checked_at = (SELECT max(checked_at) FROM player_checks)
-          AND pc.a2s_players >= 60 AND pc.steam_players >= 0.8 * pc.a2s_players
-          AND NOT s.inflated_count AND host(s.ip) <> ALL(%s)
-        ORDER BY pc.a2s_players DESC LIMIT %s""", (SUSPECT_IPS + MARKED_IPS, CONTROL))
+          AND pc.a2s_players BETWEEN 40 AND %s AND pc.steam_players >= 0.8 * pc.a2s_players
+          AND s.excluded IS NULL AND NOT s.inflated_count AND s.id <> ALL(%s)
+        ORDER BY pc.a2s_players DESC LIMIT %s""", (CONTROL_MAX, suspects, CONTROL))
     out["control"] = cur.fetchall()
     return out
+
+
+def times_matching(before: list[float], after: list[float], shift: float) -> int:
+    """How many connected times in `before` have a partner in `after`, `shift` seconds later.
+    Works without names, which some servers leave blank."""
+    a, b = sorted(before), sorted(after)
+    i = j = n = 0
+    while i < len(a) and j < len(b):
+        d = b[j] - (a[i] + shift)
+        if abs(d) <= TIME_SLACK:
+            n, i, j = n + 1, i + 1, j + 1
+        elif d < 0:
+            j += 1
+        else:
+            i += 1
+    return n
 
 
 async def _round(servers) -> dict[int, tuple[int | None, list]]:
     async def one(sid, ip, port):
         try:
             info = await a2s.query_info(ip, port)
+            scan.uncap_rust_counts(info)
             players = await a2s.query_players(ip, port)
             return sid, (info.players, players)
         except Exception:  # noqa: BLE001
@@ -96,6 +120,9 @@ def compare(servers, r1: dict, r2: dict, gap: float) -> dict:
                     grew_ok += 1
                 if d < 0:
                     went_back += 1
+    pairs = [([p.duration for p in r1[s][1]], [p.duration for p in r2[s][1]])
+             for s in answered if r1[s][1] and r2.get(s, (None, []))[1]]
+    timed = sum(len(x) for x, _ in pairs)
     durations = [p.duration for sid in answered for p in r1[sid][1]]
     return {
         "servers": len(servers), "answered": len(answered),
@@ -107,6 +134,8 @@ def compare(servers, r1: dict, r2: dict, gap: float) -> dict:
         "time_grew_by_gap": round(grew_ok / kept, 3) if kept else None,
         "time_went_back": round(went_back / kept, 3) if kept else None,
         "median_time_change_s": round(statistics.median(deltas), 1) if deltas else None,
+        "any_time_advanced": round(sum(times_matching(x, y, gap) for x, y in pairs) / timed, 3) if timed else None,
+        "any_time_frozen": round(sum(times_matching(x, y, 0) for x, y in pairs) / timed, 3) if timed else None,
         "median_connected_min": round(statistics.median(durations) / 60, 1) if durations else None,
         "connected_under_1min": round(sum(1 for d in durations if d < 60) / len(durations), 3) if durations else None,
         "names_with_digits": round(sum(1 for sid in answered for p in r1[sid][1]
@@ -129,13 +158,28 @@ async def run(conn) -> dict:
         ids = {s[0] for s in servers}
         rep["groups"][name] = compare(servers, {k: v for k, v in r1.items() if k in ids},
                                       {k: v for k, v in r2.items() if k in ids}, gap)
-    # names on servers of different groups at the same moment (suspects vs control)
-    by_group = {}
+    # one line per suspect server, so a mixed group can be told apart (counts only)
+    rep["per_server"] = []
     for name, servers in groups.items():
-        by_group[name] = {p.name.strip() for s in servers for p in r1.get(s[0], (None, []))[1]
-                          if p.name and p.name.strip()}
-    rep["names_also_on_control"] = {g: len(by_group[g] & by_group["control"]) for g in by_group if g != "control"}
-    rep["names_shared_between_suspect_ips"] = len(by_group[SUSPECT_IPS[0]] & by_group[SUSPECT_IPS[1]])
+        for srv in servers if name != "control" else []:
+            sid, ip, port, steam = srv
+            c = compare([srv], {sid: r1[sid]}, {sid: r2[sid]}, gap)
+            rep["per_server"].append([f"{ip}:{port}", c["claimed"] if c["answered"] else None, steam,
+                                      c["list_entries"], c["named"], c["any_time_advanced"], c["any_time_frozen"]])
+    # names on different addresses at the same moment
+    by_group: dict[str, set] = {}
+    suspect_ips: dict[str, set] = {}
+    for name, servers in groups.items():
+        for sid, ip, _, _ in servers:
+            names = {p.name.strip() for p in r1[sid][1] if p.name and p.name.strip()}
+            by_group.setdefault(name, set()).update(names)
+            if name != "control":
+                suspect_ips.setdefault(ip, set()).update(names)
+    control = by_group.get("control", set())
+    rep["names_also_on_control"] = {g: len(n & control) for g, n in by_group.items() if g != "control"}
+    on_ips = Counter(n for names in suspect_ips.values() for n in names)
+    rep["names_on_2plus_suspect_ips"] = sum(1 for c in on_ips.values() if c > 1)
+    rep["distinct_suspect_names"] = len(on_ips)
     log.info("LAUNCHERDB_PROBE_PLAYERLISTS %s", json.dumps(rep, separators=(",", ":")))
     db.meta_set(conn, META_KEY, "1")
     conn.commit()

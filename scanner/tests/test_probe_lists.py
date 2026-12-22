@@ -20,3 +20,12 @@ def test_compare_spots_shared_names_and_frozen_times():
     r = probe_lists.compare(servers, real1, real2, 90)
     assert r["names_shared_across_servers"] == [0.0, 0.0] and r["time_grew_by_gap"] == 1.0
     assert r["turnover_in_gap"] == 0.25 and r["median_time_change_s"] == 90
+
+
+def test_blank_names_are_compared_by_time():
+    t = [600.0, 60.0, 3000.0]
+    assert probe_lists.times_matching(t, [x + 90 for x in t] + [5.0], 90) == 3
+    assert probe_lists.times_matching(t, t, 90) == 0 and probe_lists.times_matching(t, t, 0) == 3
+    r = probe_lists.compare([(1, "1.1.1.1", 1, 3)], {1: (3, [P("", x) for x in t])},
+                            {1: (3, [P("", x + 90) for x in t])}, 90)
+    assert r["any_time_advanced"] == 1.0 and r["any_time_frozen"] == 0.0 and r["named"] == 0
