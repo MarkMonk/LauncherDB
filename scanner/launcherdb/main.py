@@ -199,6 +199,10 @@ def serve() -> None:
         from . import probe_lists
         sched.add_job(probe_lists.run_once, "date", id="probe-playerlists",
                       run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3))
+    if config.IS_DAYZ:   # one-off: how Steam lists Conan Exiles (probe_conan.py); does nothing once done
+        from . import probe_conan
+        sched.add_job(probe_conan.run_once, "date", id="probe-conan",
+                      run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3))
     if config.RUN_FULL_SCAN_ON_START and not _full_scan_done_today():
         sched.add_job(_run, "date", run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5),
                       args=["full"], id="startup-full")

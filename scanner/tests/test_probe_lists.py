@@ -29,3 +29,39 @@ def test_blank_names_are_compared_by_time():
     r = probe_lists.compare([(1, "1.1.1.1", 1, 3)], {1: (3, [P("", x) for x in t])},
                             {1: (3, [P("", x + 90) for x in t])}, 90)
     assert r["any_time_advanced"] == 1.0 and r["any_time_frozen"] == 0.0 and r["named"] == 0
+
+
+def test_conan_probe(monkeypatch):
+    import asyncio
+    import json
+
+    import httpx
+
+    from launcherdb import a2s, probe_conan, steam
+    row = {"addr": "1.2.3.4:27015", "gameport": 7777, "appid": 3613780, "gamedir": "", "product": "", "name": "A",
+           "players": 5, "max_players": 40, "map": "ConanSandbox", "version": "1"}
+    other = row | {"addr": "1.2.3.4:27016", "appid": 730, "map": "de_dust2"}
+
+    async def get_list(client, f):
+        if "443030" in f:
+            req = httpx.Request("GET", "https://x/?key=SECRET")
+            raise httpx.HTTPStatusError("bad https://x/?key=SECRET", request=req, response=httpx.Response(403, request=req))
+        return [row, other] if "gameaddr" in f else [row] if "3613780" in f else []
+
+    async def info(ip, port, timeout=2.5):
+        return a2s.ServerInfo("A", "ConanSandbox", "", "Conan Exiles", 9300, 5, 40, 0, "d", "l", False, False, "1",
+                              game_id=3613780)
+
+    async def rules(ip, port, timeout=2.5):
+        return [(b"MOD0", b"123")]
+
+    async def nosleep(_):
+        return None
+    monkeypatch.setattr(steam, "_get_list", get_list)
+    monkeypatch.setattr(a2s, "query_info", info)
+    monkeypatch.setattr(a2s, "query_rules", rules)
+    monkeypatch.setattr(probe_conan.asyncio, "sleep", nosleep)
+    r = asyncio.run(probe_conan.run())
+    assert r["filters"]["app 443030"] == "HTTP 403" and "SECRET" not in json.dumps(r)
+    assert r["filters"]["app 3613780"]["servers"] == 1 and r["conan_total"]["servers"] == 1   # CS server left out
+    assert r["sample"]["answered"] == 1 and r["sample"]["game_ids"] == [[3613780, 1]]
