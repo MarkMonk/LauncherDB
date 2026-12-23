@@ -11,10 +11,10 @@ from dataclasses import dataclass
 
 import httpx
 
-from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, flat_counts, hosting, ip_farms, left_out, list_guard, maps, names, pz,
+from . import (a2s, analysis, changes, config, db, dayz_rules, dayz_tags, dzsa, farms, flat_counts, hosting, ip_farms, left_out, list_guard, maps, names, pz,
                networks,
                playerlist, rdap, restarts, rust_tags, scum, scum_master, asa, sdtd, sdtd_list, steam, totals, current, mod_versions, busy,
-               conn_times, mod_report, mod_usage, name_counts, suspect_counts)
+               conn_times, mod_report, mod_usage, moves, name_counts, suspect_counts)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -32,6 +32,7 @@ class Result:
     settings: dict[str, str] | None = None   # 7 Days to Die, SCUM: A2S_RULES as key/value settings
     mod_hashes: list[int] | None = None   # DayZ: per mod, as the server reports it (A2S only)
     dlcs: list[str] | None = None         # DayZ: DLC the server needs (A2S only)
+    server_id: int | None = None   # set once stored (_write_results)
     inflated: bool = False   # server known to inflate its own count (suspect_counts.py): use Steam's
 
     @property
@@ -242,6 +243,8 @@ def after_check(conn, checked_at: dt.datetime) -> None:
         conn.rollback()
         log.exception("Current state refresh failed")
     log_left_out(conn)
+    if moves.due(conn, checked_at):   # servers that changed address (moves.py); measured only
+        moves.run(conn, checked_at)
 
 
 def log_left_out(conn) -> None:
@@ -351,6 +354,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 tags=tags.tags if tags else None,
                 name_info=name_info, wiped_at=born, settings=r.settings,
             )
+            r.server_id = sid
             r.inflated = sid in inflated
             if config.IS_SDTD:   # world day, XP, loot, blood moon ... from the list entry
                 li = sdtd_list.parse(s.gametype, s.game_port, s.max_players)
@@ -402,6 +406,7 @@ async def full_scan() -> None:
 
             dzsa_used = await _dzsa_pass(client, results)
             _write_results(conn, results, now, with_mods=config.IS_DAYZ)
+            changes.record(conn, results, now)
             _save_farms(conn, farm_map, samples, now)
             await _hosting(conn, client, results, farm_map)
 
@@ -482,6 +487,7 @@ async def light_check() -> None:
                          sum(1 for r in results if r.mods is not None),
                          sum(1 for r in results if r.mods is not None) - len(read))
             _write_results(conn, results, now, with_mods=bool(rules))
+            changes.record(conn, results, now)
             if rules:
                 await _refresh_busy_mods(conn, client)
             _save_farms(conn, farm_map, samples, now)

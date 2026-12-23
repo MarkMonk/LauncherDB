@@ -541,3 +541,32 @@ CREATE TABLE IF NOT EXISTS hidden_name_counts (
     genuine_players INTEGER NOT NULL,
     genuine_10plus  INTEGER NOT NULL
 );
+
+-- Change history (changes.py): the watched values last seen per server, and one row per change.
+CREATE TABLE IF NOT EXISTS server_state (
+    server_id  BIGINT      PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+    state      JSONB       NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS server_changes (
+    server_id  BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    changed_at TIMESTAMPTZ NOT NULL,   -- the check that saw it
+    field      TEXT        NOT NULL,
+    old_value  JSONB,                  -- lists (mods, tags): only the items removed
+    new_value  JSONB,                  -- lists: only the items added
+    PRIMARY KEY (server_id, changed_at, field)
+);
+CREATE INDEX IF NOT EXISTS server_changes_time_idx ON server_changes (changed_at);
+
+-- Likely moves to another address (moves.py). Measured only: nothing reads this yet.
+CREATE TABLE IF NOT EXISTS server_moves (
+    old_id         BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    new_id         BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    old_last_seen  TIMESTAMPTZ NOT NULL,
+    new_first_seen TIMESTAMPTZ NOT NULL,
+    score          SMALLINT    NOT NULL,
+    why            JSONB       NOT NULL,
+    found_at       TIMESTAMPTZ NOT NULL,
+    old_returned   TIMESTAMPTZ,        -- old address listed again: the match was wrong
+    PRIMARY KEY (old_id, new_id)
+);

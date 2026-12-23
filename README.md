@@ -372,6 +372,20 @@ six servers it made up 85-100%. `flat_counts.py` marks a server `excluded = 'fla
 or when it claims more players than it has slots. It leaves the feed, charts and totals, its checks
 are still stored, and it returns by itself once its numbers move. A `genuine` override wins.
 
+### Change history
+
+`changes.py` compares each server's settings with the last known ones after every regular check and
+stores what changed in `server_changes` (name, map, version, slots, mods, tags and each game's own
+settings), kept for good. Values that move by themselves aren't watched, and a field that flips 6+
+times in a day stops adding rows. Logged as `LAUNCHERDB_CHANGES`. Started 23 Dec 2026.
+
+### Moved servers (measured only)
+
+Servers are stored by IP and query port, so a move starts a new one. `moves.py` pairs addresses that
+went away with new ones that look like the same server (Steam ID, name, mods, Discord, world ...),
+scores them into `server_moves` and logs `LAUNCHERDB_MOVES`. If the old address comes back the match
+was wrong (`old_returned`). Nothing uses the pairs yet.
+
 ### Fake networks
 
 Some operators spread fake listings thinly across many IPs, staying under the farm threshold.

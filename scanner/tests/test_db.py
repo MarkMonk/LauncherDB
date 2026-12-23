@@ -2187,3 +2187,69 @@ async def test_hidden_scum_names_drop_obvious_fakes(conn, monkeypatch):
     assert rep["genuine_players"] == 49 and rep["confirmed"] is False
     await name_counts.count(conn, [srv("1.1.1.1", 5)], now + dt.timedelta(hours=11))
     assert set(name_counts._history) == {"1.1.1.1:7000"}
+
+
+def _answered(ip, name="My DayZ Server", port=27016, players=5, slots=60, mods=None, keywords="battleye,etm2.0", **kw):
+    from launcherdb import a2s, scan, steam
+    info = a2s.ServerInfo(name, "enoch", "dayz", "DayZ", 0, players, slots, 0, "d", "l", False, True,
+                          kw.get("version", "1.28"), keywords=keywords)
+    return scan.Result(steam.ListedServer(ip, port, 2302, kw.get("steam_id"), name, "enoch", "1.28", players, slots, ""),
+                       info, mods=mods, mods_source="a2s" if mods is not None else None)
+
+
+def test_change_history_records_real_changes_only(conn):
+    from launcherdb import changes, scan
+    t = dt.datetime.now(dt.timezone.utc).replace(microsecond=0) - dt.timedelta(hours=20)
+
+    def check(hours, *res):
+        at = t + dt.timedelta(hours=hours)
+        scan._write_results(conn, list(res), at, with_mods=True)
+        return changes.record(conn, list(res), at)
+
+    rep = check(0, _answered("1.1.1.1", mods=[(1, "a"), (2, "b")]))
+    assert (rep["first_seen"], rep["changes"]) == (1, 0)
+    # clock and count in the name, players, load order: no change
+    rep = check(1, _answered("1.1.1.1", name="My DayZ Server 12:30", players=9, mods=[(2, "b"), (1, "a")]))
+    assert rep["changes"] == 0
+    rep = check(2, _answered("1.1.1.1", slots=80, mods=[(2, "b"), (3, "c")], keywords="battleye,etm4.0"))
+    assert rep["fields"] == {"slots": 1, "day_speed": 1, "mods": 1}
+    # mods and tags not read this time, then no answer at all: nothing lost, nothing logged
+    assert check(3, _answered("1.1.1.1", slots=80, keywords=""))["changes"] == 0
+    quiet = _answered("1.1.1.1")
+    quiet.info = None
+    assert check(4, quiet)["changes"] == 0
+    assert check(5, _answered("1.1.1.1", slots=80, mods=[(2, "b"), (3, "c")], keywords="battleye,etm4.0"))["changes"] == 0
+    with conn.cursor() as cur:
+        cur.execute("SELECT field, old_value, new_value FROM server_changes ORDER BY field")
+        assert cur.fetchall() == [("day_speed", 2.0, 4.0), ("mods", [1], [3]), ("slots", 60, 80)]
+    # a value that keeps flipping stops adding rows
+    got = [check(6 + i, _answered("1.1.1.1", slots=60 if i % 2 else 100, keywords=""))["changes"] for i in range(8)]
+    assert got == [1, 1, 1, 1, 1, 0, 0, 0]
+
+
+def test_moved_servers_are_paired_but_not_joined(conn):
+    from launcherdb import moves, scan
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+    def check(days, *res):
+        scan._write_results(conn, list(res), now - dt.timedelta(days=days), with_mods=True)
+
+    m = [(1, "a"), (2, "b"), (3, "c")]
+    stay = _answered("9.9.9.9", name="Another Server Entirely", mods=m)
+    twins = [_answered("7.7.7.7", name="Rented Default Name"), _answered("7.7.7.8", name="Rented Default Name")]
+    check(5, _answered("1.1.1.1", mods=m), stay, *twins)
+    check(4, _answered("1.1.1.1", mods=m), stay, twins[0])
+    # moved to a new host; one twin left and a third copy of the default name appeared
+    check(3, _answered("2.2.2.2", mods=m), stay, twins[0], _answered("8.8.8.8", name="Rented Default Name"))
+    check(0, _answered("2.2.2.2", mods=m), stay, twins[0], _answered("8.8.8.8", name="Rented Default Name"))
+    rep = moves.run(conn, now)
+    assert (rep["found_now"], rep["strong"], rep["old_returned"]) == (1, 1, 0)
+    assert rep["examples"][0][1:3] == ["1.1.1.1:27016", "2.2.2.2:27016"]
+    assert not moves.due(conn, now + dt.timedelta(hours=5)) and moves.due(conn, now + dt.timedelta(hours=6))
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM servers")
+        assert cur.fetchone()[0] == 6                      # still separate servers
+    # the old address comes back: the match was wrong
+    scan._write_results(conn, [_answered("1.1.1.1", mods=m), _answered("2.2.2.2", mods=m)],
+                        now + dt.timedelta(hours=1), with_mods=True)
+    assert moves.run(conn, now + dt.timedelta(hours=1))["old_returned"] == 1
