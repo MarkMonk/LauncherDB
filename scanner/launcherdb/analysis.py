@@ -83,6 +83,8 @@ class ServerFacts:
     list_confirmed_24h: int = 0
     asn: int | None = None
     mods: list[int] = field(default_factory=list)
+    own_sum_24h: int = 0           # both counts added up over the checks that have both
+    steam_sum_24h: int = 0
 
 
 @dataclass
@@ -262,6 +264,16 @@ def build_context(facts: list[ServerFacts], now: dt.datetime, data_since: dt.dat
     return Context(now, Counter(f.ip for f in facts), current, data_since, farm_ips or {}, fake_asns or {})
 
 
+RUST_CLOSE_SHARE = 0.5
+
+
+def counts_close(f: ServerFacts) -> bool:
+    """Rust: over the last day Steam showed at least half of the server's own count. Busy Rust servers
+    often run ahead of Steam's figure and raise their slots as they fill (23 Dec 2026: Atlas US 2X,
+    209 against 175), so that isn't held against them. WEREWOLF 5x, 233 against 22, isn't close."""
+    return config.IS_RUST and f.own_sum_24h > 0 and f.steam_sum_24h >= RUST_CLOSE_SHARE * f.own_sum_24h
+
+
 def silent_but_busy(f: ServerFacts) -> bool:
     """Never answers our queries, but Steam lists it with players: real servers behind a filter
     (23 Dec 2026: Brits PvE Worlds US with 331 players, the LUNARUST network, OrigemZ)."""
@@ -299,7 +311,7 @@ def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
     elif f.inflated_24h and f.list_confirmed_24h:
         add("list_confirms_players", f"Steam lists fewer players, but the server's player list "
                                      f"confirms its own count ({latest})")
-    elif f.inflated_24h:
+    elif f.inflated_24h and not counts_close(f):
         what = (f"The server reported more players than Steam lists on {f.inflated_24h} "
                 f"of {f.answered_24h} checks ({latest}); its player list has not been checked yet")
         add("inflated_players" if f.inflated_24h * 2 >= answered_checks else "inflated_players_once", what)
@@ -309,7 +321,7 @@ def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
 
     if f.max_players and f.max_players > 0:
         top = max(f.a2s_players or 0, f.steam_players or 0)
-        if top > f.max_players:
+        if top > f.max_players and not counts_close(f):
             add("over_capacity", f"{top} players reported on a {f.max_players}-slot server")
 
     empty = (f.peak_24h or 0) == 0 and (f.steam_players or 0) == 0
@@ -372,6 +384,8 @@ day AS (
            max(CASE WHEN list_verdict = 'confirmed' THEN a2s_players
                     ELSE LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players))
                END) AS peak,
+           sum(a2s_players)   FILTER (WHERE online AND a2s_players IS NOT NULL AND steam_players IS NOT NULL) AS own_sum,
+           sum(steam_players) FILTER (WHERE online AND a2s_players IS NOT NULL AND steam_players IS NOT NULL) AS steam_sum,
            count(*) FILTER (WHERE list_verdict = 'fake')      AS list_fake,
            count(*) FILTER (WHERE list_verdict = 'confirmed') AS list_confirmed
     FROM player_checks WHERE checked_at > %(now)s - interval '24 hours'
@@ -397,7 +411,8 @@ SELECT a.id, host(a.ip), a.query_port, a.steam_id, coalesce(a.current_name, ''),
        coalesce(d.checks, 0), coalesce(d.answered, 0), coalesce(d.inflated, 0), d.peak,
        coalesce(w.checks, 0), coalesce(w.answered, 0), coalesce(w.days, 0),
        coalesce(m.mods, '{}'), coalesce(d.steam_higher, 0),
-       coalesce(d.list_fake, 0), coalesce(d.list_confirmed, 0), ii.asn
+       coalesce(d.list_fake, 0), coalesce(d.list_confirmed, 0), ii.asn,
+       coalesce(d.own_sum, 0), coalesce(d.steam_sum, 0)
 FROM active a
 LEFT JOIN ip_info ii ON ii.ip = a.ip
 LEFT JOIN latest l ON l.server_id = a.id
@@ -414,7 +429,7 @@ def load_facts(conn, now: dt.datetime) -> list[ServerFacts]:
         return [ServerFacts(*row[:17], checks_7d=int(row[17]), answered_7d=int(row[18]),
                             days_7d=int(row[19]), mods=list(row[20]), steam_higher_24h=int(row[21]),
                             list_fake_24h=int(row[22]), list_confirmed_24h=int(row[23]),
-                            asn=row[24])
+                            asn=row[24], own_sum_24h=int(row[25]), steam_sum_24h=int(row[26]))
                 for row in cur.fetchall()]
 
 

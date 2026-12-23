@@ -125,3 +125,14 @@ def test_silent_server_with_players_is_not_punished_twice():
     c = ctx([busy, quiet])
     assert analysis.score(busy, c)[0] == 60 and [r["code"] for r in analysis.score(busy, c)[1]] == ["not_answering"]
     assert analysis.score(quiet, c)[0] == 35
+
+
+def test_rust_counts_that_are_close_cost_nothing(monkeypatch):
+    kw = dict(max_players=200, inflated_24h=12, checks_24h=12, answered_24h=12)
+    atlas = facts(1, a2s_players=209, steam_players=175, own_sum_24h=2400, steam_sum_24h=1900, **kw)
+    werewolf = facts(2, a2s_players=233, steam_players=22, own_sum_24h=2600, steam_sum_24h=300, **kw)
+    c = ctx([atlas, werewolf])
+    assert analysis.score(atlas, c)[0] == 35                  # other games: unchanged
+    monkeypatch.setattr(analysis.config, "IS_RUST", True)
+    assert analysis.score(atlas, c)[0] == 100
+    assert analysis.score(werewolf, c)[0] == 35

@@ -340,6 +340,8 @@ The first report (23 Dec 2026) led to three fixes: a listed server that doesn't 
 stays in the feed while Steam shows players; one that never answers but has 10+ players on Steam
 isn't also marked down for uptime; and same-named servers with different player counts aren't
 duplicates (`analysis.distinct`). A player list can't disprove a claim above `PLAYER_LIST_FULL`.
+On Rust, a count above Steam's or above the slots costs nothing while Steam shows at least half of it
+over the day (`analysis.counts_close`).
 
 ### Rust connected times (measured only)
 
