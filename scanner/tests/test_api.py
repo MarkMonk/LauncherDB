@@ -537,6 +537,12 @@ def test_rust_and_7dtd_launcher_feeds(client):
     assert doc["game"] == "7dtd" and undead["difficulty"] == 3 and undead["pvpMode"] == "no_killing"
     assert (undead["eac"], undead["crossplay"], undead["language"]) == (True, False, "english")
     assert (norules["eac"], norules["crossplay"], norules["modded"], norules["difficulty"]) == (None,) * 4
+    assert "sevenDays" not in undead
+    assert gamehub.sdtd_out({"server_id": 1, "ip": "1.1.1.1", "game_port": 2, "query_port": 2, "name": "x", "map": "m",
+                             "players": 1, "max_players": 8, "version": "1", "country": None, "rtt_ms": None,
+                             "password": None, "trust_score": 90, "wipe_date": None, "restart_every_min": None,
+                             "restart_at_min": None, "last_populated": None, "tags": None, "discord": None,
+                             "has_settings": False, "list_info": {"day": 14}})["sevenDays"] == {"day": 14}
     for g, name, n in (("rust", "Big 2x | EU", 150), ("7dtd", "Undead 7", 9)):
         h = client.get(f"/v1/servers/{ids[name]}/history?game={g}")
         assert h.status_code == 200 and h.json()["peak24h"] == n and h.json()["game"] == g

@@ -138,6 +138,7 @@ def _history_catch_up(conn) -> None:
         filled = totals.backfill(conn)
         from . import current
         current.refresh(conn)
+        scan.log_left_out(conn)
         restarts.run(conn, now, lookback_hours=24 * restarts.WINDOW_DAYS)
         log.info("History catch-up: %d mod-day rows, %d mod updates, %d names parsed, "
                  "totals for %d earlier checks", daily, updates, n, filled)

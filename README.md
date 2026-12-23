@@ -331,6 +331,11 @@ days) and `server_current`, so the feed and the public history update every 30 m
 trust, restarts, reports and daily averages still use regular checks only. Each run logs
 `Quick check: {...}`. A server that doesn't answer keeps its last state.
 
+### Left out of the feed
+
+After every regular check `left_out.py` logs `LAUNCHERDB_LEFT_OUT`: servers Steam lists with players
+that the feed doesn't show, by reason (excluded, duplicate, low trust, no answer), biggest first.
+
 ### Rust connected times (measured only)
 
 Rust lists with bots do advance, so the DayZ rule doesn't fit. Since 22 Dec 2026 each Rust check
@@ -501,7 +506,7 @@ answer web requests.
 | `GET /v1/servers?game=pz` | No key. Project Zomboid launcher feed: public dedicated servers above the trust filter (address, query port, map, build, password, PvP, modded, whitelist, mod count, wipe date, Discord). Mod names and the description are left out; launchers read them live from the server (A2S_RULES). Same cache and ETag. |
 | `GET /v1/servers?game=asa` | No key. ARK: Survival Ascended launcher feed: official servers and Nitrado-hosted community servers above the trust filter (empty password-protected rentals left out): address, map, build, official, PvE, password, BattlEye, platforms, cluster ID, in-game day, CurseForge mod IDs, Discord. ARK servers can't be queried by address, so the feed carries everything; servers at other hosts aren't covered. Same cache and ETag. |
 | `GET /v1/servers?game=rust` | No key. Rust launcher feed: address, query port, map, queue, official, password, trust, restarts, Discord, and a `rust` object with GameHub's `RustServerInfo` fields (last wipe, wipe cycle, team limit, gather rate from the name, modes, region). Same cache and ETag. |
-| `GET /v1/servers?game=7dtd` | No key. 7 Days to Die launcher feed: address, query port, world, password, difficulty, PvP mode, language, EAC, crossplay, modded (null when the server never sent its settings), trust, Discord. Same cache and ETag. |
+| `GET /v1/servers?game=7dtd` | No key. 7 Days to Die launcher feed: address, query port, world, password, difficulty, PvP mode, language, EAC, crossplay, modded (null when the server never sent its settings), `sevenDays` (GameHub's `SevenDaysServerInfo`: world day and hour, killing mode, blood moon, XP, loot, day length, world size, land claims, zombies, EAC, password; from the Steam list at every check, left out when it can't be read), trust, Discord. Same cache and ETag. |
 | `GET /v1/servers/{id}/history?game=dayz&days=7` | No key. Player chart for one server in a launcher feed (`game`: dayz, rust, 7dtd, scum, pz, asa; `days`: 1, 7 or 14). `points`: every check (`t` in ms, `players`, `maxPlayers`, `online: false` when it didn't answer); `daily`: average and peak per UTC day for up to 30 days; `peak24h`. Counts are the feed's corrected ones, from our own checks only (no BattleMetrics data). Cached 10 minutes with ETag; 60 requests a minute per visitor. |
 | `POST /v1/servers/mods` | No key. Mod lists reported by the launcher, kept as sent (≤ 256 KB, 20 a minute per sender, no IP stored, deleted after 30 days) until the format is settled; not used yet. Answers 202. |
 | `GET /v1/games` | Games with servers and players now. |

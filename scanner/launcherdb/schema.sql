@@ -526,3 +526,7 @@ CREATE TABLE IF NOT EXISTS quick_checks (
     PRIMARY KEY (server_id, checked_at)
 );
 CREATE INDEX IF NOT EXISTS quick_checks_time_idx ON quick_checks (checked_at);
+
+-- 7 Days to Die: world settings from the Steam list entry, refreshed every regular check (sdtd_list.py).
+ALTER TABLE servers        ADD COLUMN IF NOT EXISTS list_info JSONB;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS list_info JSONB;

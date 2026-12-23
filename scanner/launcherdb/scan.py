@@ -4,15 +4,16 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
+import json
 import logging
 from collections import Counter
 from dataclasses import dataclass
 
 import httpx
 
-from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, flat_counts, hosting, ip_farms, list_guard, maps, names, pz,
+from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, flat_counts, hosting, ip_farms, left_out, list_guard, maps, names, pz,
                networks,
-               playerlist, rdap, restarts, rust_tags, scum, scum_master, asa, sdtd, steam, totals, current, mod_versions, busy,
+               playerlist, rdap, restarts, rust_tags, scum, scum_master, asa, sdtd, sdtd_list, steam, totals, current, mod_versions, busy,
                conn_times, mod_report, mod_usage, suspect_counts)
 
 log = logging.getLogger(__name__)
@@ -240,6 +241,18 @@ def after_check(conn, checked_at: dt.datetime) -> None:
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Current state refresh failed")
+    log_left_out(conn)
+
+
+def log_left_out(conn) -> None:
+    """Servers with players that the feed leaves out (left_out.py); games on Steam's list only."""
+    if config.LIST_ONLY:
+        return
+    try:
+        left_out.run_and_log(conn)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Left-out report failed")
 
 
 def analyse(conn) -> None:
@@ -339,6 +352,9 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 name_info=name_info, wiped_at=born, settings=r.settings,
             )
             r.inflated = sid in inflated
+            if config.IS_SDTD:   # world day, XP, loot, blood moon ... from the list entry
+                li = sdtd_list.parse(s.gametype, s.game_port, s.max_players)
+                cur.execute("UPDATE servers SET list_info = %s WHERE id = %s", (json.dumps(li) if li else None, sid))
             db.record_check(
                 cur, sid, now,
                 steam_players=s.players,

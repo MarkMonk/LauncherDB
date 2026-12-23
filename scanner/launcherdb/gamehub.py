@@ -363,7 +363,8 @@ _COMMON = """c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c
 FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
 WHERE c.online AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
 ORDER BY c.players DESC NULLS LAST, c.server_id"""
-RUST_SQL = SDTD_SQL = "SELECT " + _COMMON
+RUST_SQL = "SELECT " + _COMMON
+SDTD_SQL = "SELECT c.list_info, " + _COMMON
 
 RUST_CYCLES = ("weekly", "biweekly", "monthly")
 RUST_MODES = ("vanilla", "pve", "hardcore", "softcore", "roleplay", "creative", "modded", "premium")
@@ -451,7 +452,7 @@ def sdtd_out(r: dict, now: dt.datetime | None = None) -> dict:
         "eac": flag("eac"),
         "crossplay": flag("crossplay"),
         "modded": flag("modded"),
-    }
+    } | ({"sevenDays": r["list_info"]} if r.get("list_info") else {})   # GameHub's SevenDaysServerInfo
 
 
 def build_sdtd(servers: list[dict], now: dt.datetime, attribution: dict) -> dict:

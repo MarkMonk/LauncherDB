@@ -2073,3 +2073,43 @@ def test_flat_counts(conn):
         mp.setattr(config, "IS_SCUM", True)
         scan.analyse(conn)
         assert ran == [1]
+
+
+def test_left_out_report_and_list_info(conn, monkeypatch):
+    import json
+
+    from launcherdb import config, current, left_out, scan, steam
+    VORTEX = "PAIDAAwAALKvsAMSA6QBB4ACAzQeAgAAIKQBAAADAgQAiwGkAaQBpAEHAAFBAJSkAxIYKoCAAQcFMhSTHA=="
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM player_checks")
+        ids = {}
+        for n, (name, players, own, online, trust, excluded) in enumerate([
+            ("In feed", 9, 9, True, 90, None), ("Silent", 300, None, False, 90, None), ("Twin", 40, 40, True, 90, None),
+            ("Shady", 30, 30, True, 20, None), ("Hidden", 20, 20, True, 90, "fake_network"), ("Empty", 0, None, False, 90, None),
+        ]):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, game_port, first_seen, last_seen, current_name,
+                               trust_score, excluded) VALUES ('dayz', %s, 1, 2, now(), now(), %s, %s, %s) RETURNING id""",
+                        (f"10.66.0.{n + 1}", name, trust, excluded))
+            ids[name] = cur.fetchone()[0]
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                           VALUES (%s, %s, %s, %s, %s)""", (ids[name], now, players, own, online))
+        cur.execute("UPDATE servers SET main_server_id = %s WHERE id = %s", (ids["In feed"], ids["Twin"]))
+    conn.commit()
+    current.refresh(conn, now)
+    r = left_out.run_and_log(conn)
+    assert {k: (v["servers"], v["steam_players"]) for k, v in r.items()} == {
+        "no answer": (1, 300), "duplicate": (1, 40), "low trust": (1, 30), "excluded:fake_network": (1, 20)}
+    assert r["duplicate"]["top"][0][4:] == ["10.66.0.1:2", "In feed", 9]
+    # 7 Days to Die: settings from the list entry reach the API table
+    for k, v in {"IS_SDTD": True, "IS_DAYZ": False, "WANTS_SETTINGS": True, "GAME": "7dtd"}.items():
+        monkeypatch.setattr(config, k, v)
+    at = now + dt.timedelta(hours=2)
+    scan._write_results(conn, [scan.Result(steam.ListedServer("10.66.1.1", 26900, 26900, None, "World", "navezgane",
+                                                              "01.03.50", 5, 42, VORTEX))], at, with_mods=False)
+    current.refresh(conn, at)
+    with conn.cursor() as cur:
+        cur.execute("SELECT list_info FROM server_current WHERE name = 'World'")
+        info = cur.fetchone()[0]
+    assert info["day"] == 148 and info["xp"] == 75 and json.dumps(info)
+
