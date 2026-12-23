@@ -120,7 +120,7 @@ def test_player_list_settles_inflation():
 
 
 def test_silent_server_with_players_is_not_punished_twice():
-    kw = dict(answered_24h=0, checks_24h=12, answered_7d=0, checks_7d=80, days_7d=7, last_answered=None, a2s_players=None)
+    kw = dict(max_players=400, answered_24h=0, checks_24h=12, answered_7d=0, checks_7d=80, days_7d=7, last_answered=None, a2s_players=None)
     busy, quiet = (facts(n, steam_players=n, peak_24h=n, **kw) for n in (300, 2))
     c = ctx([busy, quiet])
     assert analysis.score(busy, c)[0] == 60 and [r["code"] for r in analysis.score(busy, c)[1]] == ["not_answering"]
