@@ -420,12 +420,11 @@ def collect() -> dict:
             """)
 
             top_mods = _rows(cur, """
-                WITH d AS (SELECT max(date) AS date FROM server_mods)
                 SELECT m.workshop_id, coalesce(m.title, m.name_on_servers) AS title,
                        count(*) AS servers, m.subscribers, m.file_size
-                FROM server_mods sm JOIN mods m ON m.workshop_id = sm.mod_id
-                WHERE sm.date = (SELECT date FROM d)
-                  AND sm.server_id NOT IN (SELECT id FROM servers WHERE excluded IS NOT NULL)
+                FROM server_mods_on((SELECT max(to_date) FROM server_mod_lists WHERE mod_ids <> '{}')) sm
+                JOIN mods m ON m.workshop_id = sm.mod_id
+                WHERE sm.server_id NOT IN (SELECT id FROM servers WHERE excluded IS NOT NULL)
                 GROUP BY m.workshop_id ORDER BY servers DESC LIMIT 15
             """)
 

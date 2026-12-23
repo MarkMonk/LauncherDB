@@ -40,7 +40,7 @@ def _rows(cur, sql: str, params: dict) -> list[dict]:
 def report(conn, now: dt.datetime | None = None) -> dict:
     now = now or dt.datetime.now(dt.timezone.utc)
     with conn.cursor() as cur:
-        cur.execute("SELECT max(date), min(date) FROM server_mods")
+        cur.execute("SELECT max(to_date), min(from_date) FROM server_mod_lists WHERE mod_ids <> '{}'")
         today, first = cur.fetchone()
         if today is None:
             return {"game": config.GAME, "generated_at": now.isoformat(), "note": "no mod lists recorded yet"}
@@ -53,7 +53,7 @@ def report(conn, now: dt.datetime | None = None) -> dict:
             GROUP BY server_id HAVING avg(coalesce(a2s_players, steam_players, 0)) >= %(busy)s""", p)
         cur.execute("""
             CREATE TEMP TABLE _mu_today ON COMMIT DROP AS
-            SELECT sm.server_id, sm.mod_id FROM server_mods sm WHERE sm.date = %(today)s""", p)
+            SELECT sm.server_id, sm.mod_id FROM server_mods_on(%(today)s::date) sm""", p)
         cur.execute("""SELECT count(*) FILTER (WHERE mods_checked_at > %(since)s),
                               count(*) FILTER (WHERE mods_checked_at > %(since)s AND cardinality(mod_ids) > 0)
                        FROM servers""", p)
@@ -75,7 +75,7 @@ def report(conn, now: dt.datetime | None = None) -> dict:
         if first <= week_ago:
             movers = _rows(cur, """
                 WITH now_ AS (SELECT mod_id, count(*) AS n FROM _mu_today GROUP BY mod_id),
-                     then_ AS (SELECT mod_id, count(*) AS n FROM server_mods WHERE date = %(week_ago)s GROUP BY mod_id)
+                     then_ AS (SELECT mod_id, count(*) AS n FROM server_mods_on(%(week_ago)s::date) GROUP BY mod_id)
                 SELECT coalesce(a.mod_id, b.mod_id) AS id, m.name_on_servers AS name,
                        coalesce(a.n, 0) AS servers_now, coalesce(b.n, 0) AS servers_7d_ago,
                        coalesce(a.n, 0) - coalesce(b.n, 0) AS change
@@ -85,12 +85,15 @@ def report(conn, now: dt.datetime | None = None) -> dict:
         # adds / drops: a server's first and last day with each mod inside the last 7 days,
         # counting only servers whose lists we also had before / after
         changes = _rows(cur, """
-            WITH spans AS (
-                SELECT server_id, mod_id, min(date) AS first_day, max(date) AS last_day
-                FROM server_mods WHERE date > %(today)s - 30 GROUP BY server_id, mod_id),
+            WITH lists AS (
+                SELECT server_id, mod_ids, GREATEST(from_date, %(today)s::date - 29) AS first_day, to_date AS last_day
+                FROM server_mod_lists WHERE to_date > %(today)s::date - 30 AND mod_ids <> '{}'),
+            spans AS (
+                SELECT server_id, mod_id, min(first_day) AS first_day, max(last_day) AS last_day
+                FROM lists, unnest(mod_ids) AS mod_id GROUP BY server_id, mod_id),
             server_days AS (
-                SELECT server_id, min(date) AS first_day, max(date) AS last_day
-                FROM server_mods WHERE date > %(today)s - 30 GROUP BY server_id)
+                SELECT server_id, min(first_day) AS first_day, max(last_day) AS last_day
+                FROM lists GROUP BY server_id)
             SELECT s.mod_id AS id, m.name_on_servers AS name,
                    count(*) FILTER (WHERE s.first_day > %(week_ago)s AND d.first_day < s.first_day) AS added_7d,
                    count(*) FILTER (WHERE s.last_day < %(today)s AND s.last_day >= %(week_ago)s

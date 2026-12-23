@@ -372,6 +372,15 @@ six servers it made up 85-100%. `flat_counts.py` marks a server `excluded = 'fla
 or when it claims more players than it has slots. It leaves the feed, charts and totals, its checks
 are still stored, and it returns by itself once its numbers move. A `genuine` override wins.
 
+Since 23 Dec 2026 also servers that never empty: 50+ players at peak and never under 75% of that
+peak in 48 hours. Real servers drop at night (the steadiest real one went down to 30%).
+
+### Mod list storage
+
+`server_mod_lists` keeps one row per server for as long as its mod list stays the same (from_date to
+to_date); `server_mods_on(day)` gives the lists of one day, a row per mod. It replaced `server_mods`
+(a row per mod per day) on 23 Dec 2026; that table is no longer written and can be dropped.
+
 ### Change history
 
 `changes.py` compares each server's settings with the last known ones after every regular check and

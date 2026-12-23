@@ -63,11 +63,11 @@ def top_mods(conn, limit: int) -> list[int]:
     with conn.cursor() as cur:
         cur.execute(
             """
-            WITH d AS (SELECT max(date) AS date FROM server_mods),
-            top AS (
+            WITH top AS (
                 SELECT sm.mod_id, count(*) AS servers
-                FROM server_mods sm JOIN servers s ON s.id = sm.server_id
-                WHERE sm.date = (SELECT date FROM d) AND s.excluded IS NULL
+                FROM server_mods_on((SELECT max(to_date) FROM server_mod_lists WHERE mod_ids <> '{}')) sm
+                JOIN servers s ON s.id = sm.server_id
+                WHERE s.excluded IS NULL
                 GROUP BY sm.mod_id ORDER BY count(*) DESC LIMIT %s
             )
             SELECT t.mod_id FROM top t JOIN mods m ON m.workshop_id = t.mod_id

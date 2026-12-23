@@ -570,3 +570,23 @@ CREATE TABLE IF NOT EXISTS server_moves (
     old_returned   TIMESTAMPTZ,        -- old address listed again: the match was wrong
     PRIMARY KEY (old_id, new_id)
 );
+
+-- Mod lists, one row per server for as long as its list stays the same (db.record_mods). Replaces the
+-- one row per mod per day of server_mods, which is copied over once (db.migrate_mod_lists) and no
+-- longer written. A day's last list counts for that day; days the list wasn't read are not covered.
+CREATE TABLE IF NOT EXISTS server_mod_lists (
+    server_id BIGINT   NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    from_date DATE     NOT NULL,
+    to_date   DATE     NOT NULL,
+    source    TEXT     NOT NULL,   -- a2s / dzsa / list / rules
+    mod_ids   BIGINT[] NOT NULL,   -- load order, each mod once; empty = no mods
+    hashes    BIGINT[],            -- same order; NULL where the source has none
+    PRIMARY KEY (server_id, from_date)
+);
+CREATE OR REPLACE FUNCTION server_mods_on(d DATE)
+RETURNS TABLE (server_id BIGINT, mod_id BIGINT, load_order INTEGER, source TEXT, hash BIGINT)
+LANGUAGE sql STABLE AS $$
+    SELECT l.server_id, m.mod_id, (m.o - 1)::int, l.source, m.hash
+    FROM server_mod_lists l, unnest(l.mod_ids, l.hashes) WITH ORDINALITY AS m(mod_id, hash, o)
+    WHERE d BETWEEN l.from_date AND l.to_date
+$$;

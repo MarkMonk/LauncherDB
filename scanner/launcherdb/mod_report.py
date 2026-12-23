@@ -238,19 +238,22 @@ def _servers_half(cur, now: dt.datetime) -> tuple[dict, dict[int, int], dict[int
 def _adds_drops(cur, now: dt.datetime, net_of: dict[int, int]) -> dict:
     """Per mod, networks whose servers added / dropped it between two days WINDOW_DAYS apart (or the
     first day we have, if less)."""
-    cur.execute("SELECT max(date) FROM server_mods WHERE date < %s", (now.date(),))
+    cur.execute("SELECT max(LEAST(to_date, %s)) FROM server_mod_lists WHERE from_date <= %s AND mod_ids <> '{}'",
+                (now.date() - dt.timedelta(days=1),) * 2)
     last = cur.fetchone()[0]
     if not last:
         return {}
-    cur.execute("SELECT min(date) FROM server_mods WHERE date >= %s", (last - dt.timedelta(days=WINDOW_DAYS),))
+    cur.execute("SELECT min(GREATEST(from_date, %s)) FROM server_mod_lists WHERE to_date >= %s AND mod_ids <> '{}'",
+                (last - dt.timedelta(days=WINDOW_DAYS),) * 2)
     first = cur.fetchone()[0]
     if not first or first >= last:
         return {}
     cur.execute(
         """
-        SELECT server_id, date, array_agg(mod_id) FROM server_mods
-        WHERE date IN (%s, %s) GROUP BY server_id, date
-        """, (first, last))
+        SELECT l.server_id, d.date, l.mod_ids FROM server_mod_lists l
+        JOIN unnest(%s::date[]) AS d(date) ON d.date BETWEEN l.from_date AND l.to_date
+        WHERE l.mod_ids <> '{}'
+        """, ([first, last],))
     lists = defaultdict(dict)
     for sid, d, mods in cur.fetchall():
         lists[sid][d] = set(mods)

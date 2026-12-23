@@ -62,7 +62,7 @@ def test_scan_results_round_trip(conn):
         cur.execute("""SELECT checks, answered_checks FROM server_snapshots s
                        JOIN servers v ON v.id = s.server_id WHERE v.ip = '5.6.7.8'""")
         assert cur.fetchone() == (2, 0)
-        cur.execute("SELECT mod_id, load_order FROM server_mods ORDER BY load_order")
+        cur.execute("SELECT mod_id, load_order FROM server_mods_on((SELECT max(to_date) FROM server_mod_lists)) ORDER BY load_order")
         assert cur.fetchall() == [(1559212036, 0), (2116151222, 1)]
         cur.execute("SELECT title, status FROM mods ORDER BY workshop_id")
         assert cur.fetchall() == [("CF", "public"), (None, "removed")]
@@ -1025,7 +1025,7 @@ async def test_light_checks_keep_mod_lists_dlc_and_hashes_fresh(conn, monkeypatc
     fetched.clear()
     await scan.light_check()
     with conn.cursor() as cur:
-        cur.execute("SELECT mod_id FROM server_mods sm JOIN servers s ON s.id = sm.server_id "
+        cur.execute("SELECT mod_id FROM server_mods_on((SELECT max(to_date) FROM server_mod_lists)) sm JOIN servers s ON s.id = sm.server_id "
                     "WHERE s.ip = '1.1.1.1' ORDER BY load_order")
         assert [r[0] for r in cur.fetchall()] == [1559212036, 2545327648]
         cur.execute("SELECT mods_changed_at > (SELECT min(started_at) FROM scan_runs) FROM servers WHERE ip = '1.1.1.1'")
@@ -1086,7 +1086,7 @@ def test_unchanged_mod_data_is_not_rewritten(conn):
         with conn.cursor() as cur:
             cur.execute("SELECT xmin::text FROM mods ORDER BY workshop_id")
             m = cur.fetchall()
-            cur.execute("SELECT xmin::text FROM server_mods ORDER BY mod_id")
+            cur.execute("SELECT xmin::text FROM server_mod_lists")
             sm = cur.fetchall()
             cur.execute("SELECT xmin::text FROM mod_dependencies")
             dep = cur.fetchall()
@@ -1110,7 +1110,7 @@ def test_unchanged_mod_data_is_not_rewritten(conn):
         db.record_mods(cur, sid, t0 + dt.timedelta(hours=4), [(1564026768, "COT"), (1559212036, "CF")], "a2s", [2, 1], [])
         cur.execute("SELECT file_size FROM mods WHERE workshop_id = 1559212036")
         assert cur.fetchone()[0] == 600
-        cur.execute("SELECT mod_id FROM server_mods WHERE server_id = %s ORDER BY load_order", (sid,))
+        cur.execute("SELECT mod_id FROM server_mods_on((SELECT max(to_date) FROM server_mod_lists)) WHERE server_id = %s ORDER BY load_order", (sid,))
         assert [r[0] for r in cur.fetchall()] == [1564026768, 1559212036]
 
 
@@ -1362,6 +1362,7 @@ def test_mod_report_networks_and_brands():
 
 
 def test_mod_report(conn):
+    from launcherdb.db import _store_list
     from launcherdb import mod_report
     now = dt.datetime(2026, 12, 14, 18, 0, tzinfo=dt.timezone.utc)
     day = dt.timedelta(days=1)
@@ -1395,8 +1396,7 @@ def test_mod_report(conn):
                            VALUES (%s, %s, %s, %s, true)""", (sid, now - dt.timedelta(hours=3), players, players))
             first = [1, 2] if i < 10 else mods_on           # the busy ten added mod 5 this week
             for d, lst in ((now.date() - 5 * day, first), (now.date() - day, mods_on)):
-                for order, m in enumerate(lst):
-                    cur.execute("INSERT INTO server_mods VALUES (%s, %s, %s, %s, 'a2s')", (sid, m, d, order))
+                _store_list(cur, sid, d, lst, None, "a2s")
         for i in range(5):   # half the busy servers are in Russia
             cur.execute("INSERT INTO ip_info (ip, country) VALUES (%s, 'RU')", (f"10.9.{i}.1",))
     conn.commit()
@@ -1512,7 +1512,7 @@ def test_record_mods_drops_impossible_workshop_ids(conn):
                        "a2s", hashes=[11, 22, 33, 44])
         cur.execute("SELECT mod_ids, mod_hashes FROM servers WHERE id = %s", (sid,))
         assert cur.fetchone() == ([1559212036, 1564026768], [11, 44])
-        cur.execute("SELECT mod_id, hash FROM server_mods WHERE server_id = %s ORDER BY load_order", (sid,))
+        cur.execute("SELECT mod_id, hash FROM server_mods_on((SELECT max(to_date) FROM server_mod_lists)) WHERE server_id = %s ORDER BY load_order", (sid,))
         assert cur.fetchall() == [(1559212036, 11), (1564026768, 44)]
 
 
@@ -1864,8 +1864,8 @@ def test_asa_mod_history_and_usage(conn, monkeypatch):
     check(10, {"10.9.0.1": "111,222", "10.9.0.2": "111", "10.9.0.3": ""})
     check(17, {"10.9.0.1": "111,333", "10.9.0.2": "111", "10.9.0.3": "222"})
     with conn.cursor() as cur:
-        cur.execute("""SELECT host(s.ip), array_agg(sm.mod_id ORDER BY sm.load_order) FROM server_mods sm
-                       JOIN servers s ON s.id = sm.server_id WHERE sm.date = '2026-12-17' GROUP BY 1 ORDER BY 1""")
+        cur.execute("""SELECT host(s.ip), array_agg(sm.mod_id ORDER BY sm.load_order) FROM server_mods_on('2026-12-17') sm
+                       JOIN servers s ON s.id = sm.server_id GROUP BY 1 ORDER BY 1""")
         assert cur.fetchall() == [("10.9.0.1", [111, 333]), ("10.9.0.2", [111]), ("10.9.0.3", [222])]
         cur.execute("SELECT mod_ids, mods_source FROM servers WHERE ip = '10.9.0.1'")
         assert cur.fetchone() == ([111, 333], "list")
@@ -2027,11 +2027,13 @@ def test_flat_counts(conn):
     series = {   # name: (slots, players at each 2-hourly check, newest first)
         "flat": (128, [125 if i % 10 else 0 for i in range(40)]),            # now and then 0, else always 125
         "over": (10, [128, 0, 126, 128, 0]),                                 # 128 players on 10 slots
-        "busy": (128, [90 + (i * 7) % 30 for i in range(40)]),
+        "busy": (128, [90 + (i * 7) % 30 if i % 12 < 8 else 40 + i % 9 for i in range(40)]),   # quieter at night
         "full evenings": (64, [64 if i % 12 < 4 else 20 + i % 12 for i in range(40)]),
         "small": (64, [2] * 40),
         "new": (64, [50] * 20),                                              # flat, but under two days
         "trusted": (64, [50] * 40),
+        "never empties": (128, [115 + (i * 5) % 13 for i in range(40)]),     # moves, but never drops
+        "night dip": (128, [115 + (i * 5) % 13 if i % 12 else 60 for i in range(40)]),
     }
     ids = {}
 
@@ -2053,17 +2055,18 @@ def test_flat_counts(conn):
             c2.execute("SELECT current_name FROM servers WHERE excluded = 'flat_count'")
             return {r[0] for r in c2.fetchall()}
     conn.commit()
-    assert flat_counts.evaluate(conn, now) == {"marked": 2, "newly_marked": 2, "restored": 0}
-    assert marked() == {"flat", "over"}
+    assert flat_counts.evaluate(conn, now) == {"marked": 3, "newly_marked": 3, "restored": 0}
+    assert marked() == {"flat", "over", "never empties"}
     current.refresh(conn, now)
     with conn.cursor() as cur:
         cur.execute("SELECT name FROM server_current WHERE server_id = ANY(%s)", (list(ids.values()),))
-        assert {r[0] for r in cur.fetchall()} == set(series) - {"flat", "over"}
+        assert {r[0] for r in cur.fetchall()} == set(series) - {"flat", "over", "never empties"}
         for i in range(1, 60):                                               # its numbers start to move
             check(ids["flat"], now + 2 * i * h, 128, 20 + (i * 7) % 60)
+            check(ids["never empties"], now + 2 * i * h, 128, 30 + (i * 7) % 90)
     conn.commit()
     r = flat_counts.evaluate(conn, now + 118 * h)
-    assert r["restored"] == 1 and marked() == {"over"}
+    assert r["restored"] == 2 and marked() == {"over"}
     # runs for SCUM only, as part of every analysis
     ran = []
     import pytest
@@ -2253,3 +2256,75 @@ def test_moved_servers_are_paired_but_not_joined(conn):
     scan._write_results(conn, [_answered("1.1.1.1", mods=m), _answered("2.2.2.2", mods=m)],
                         now + dt.timedelta(hours=1), with_mods=True)
     assert moves.run(conn, now + dt.timedelta(hours=1))["old_returned"] == 1
+
+
+def test_mod_lists_keep_one_row_while_unchanged(conn):
+    from launcherdb import db
+    d = dt.date(2026, 12, 10)
+    day = dt.timedelta(days=1)
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       VALUES ('dayz', '10.41.0.1', 2302, now(), now()) RETURNING id""")
+        sid = cur.fetchone()[0]
+
+        def rec(n, ids, hashes=None):
+            db.record_mods(cur, sid, d + n * day, [(i, "m") for i in ids], "a2s", hashes, [])
+
+        def rows():
+            cur.execute("SELECT from_date - %s, to_date - %s, mod_ids, hashes FROM server_mod_lists ORDER BY 1", (d, d))
+            return cur.fetchall()
+
+        def on(n):
+            cur.execute("SELECT mod_id FROM server_mods_on(%s) ORDER BY load_order", (d + n * day,))
+            return [r[0] for r in cur.fetchall()]
+        for n in (0, 0, 1, 2):
+            rec(n, [5, 3, 5], [50, 30, 50])                    # listed twice: kept once
+        assert rows() == [(0, 2, [5, 3], [50, 30])]
+        rec(2, [5, 4], [50, 40])                               # changed later the same day
+        assert rows() == [(0, 1, [5, 3], [50, 30]), (2, 2, [5, 4], [50, 40])]
+        rec(2, [4], [40])                                      # and again: the day's last list counts
+        rec(3, [4], [41])                                      # same mods, new version
+        rec(6, [4], [41])                                      # not read for two days: no claim about them
+        rec(7, [])                                             # mods removed
+        assert rows() == [(0, 1, [5, 3], [50, 30]), (2, 2, [4], [40]), (3, 3, [4], [41]), (6, 6, [4], [41]),
+                          (7, 7, [], None)]
+        assert [on(n) for n in range(8)] == [[5, 3], [5, 3], [4], [4], [], [], [4], []]
+
+
+def test_old_mod_rows_are_copied_exactly_once(conn):
+    import random
+
+    from launcherdb import db
+    rnd = random.Random(4)
+    d = dt.date(2026, 12, 1)
+    want = {}
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO mods (workshop_id) SELECT generate_series(1, 999)")
+        for i in range(30):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                           VALUES ('dayz', %s, 2302, now(), now()) RETURNING id""", (f"10.42.0.{i + 1}",))
+            sid = cur.fetchone()[0]
+            lst = [(m, rnd.choice([None, m * 10])) for m in rnd.sample(range(1, 40), 6)]
+            for n in range(14):
+                if rnd.random() < 0.15:
+                    continue                                   # not read that day
+                if rnd.random() < 0.2:
+                    lst = lst[1:] + [(rnd.randrange(100, 999), 7)]
+                want[(sid, d + dt.timedelta(days=n))] = list(lst)
+                for o, (m, h) in enumerate(lst):
+                    cur.execute("""INSERT INTO server_mods (server_id, mod_id, date, load_order, source, hash)
+                                   VALUES (%s, %s, %s, %s, 'a2s', %s)""", (sid, m, d + dt.timedelta(days=n), o, h))
+    conn.commit()
+    n = db.migrate_mod_lists(conn)
+    assert 30 < n < len(want) / 2
+    got = {}
+    with conn.cursor() as cur:
+        for k in range(14):
+            day = d + dt.timedelta(days=k)
+            cur.execute("SELECT server_id, mod_id, hash FROM server_mods_on(%s) ORDER BY server_id, load_order", (day,))
+            for sid, m, h in cur.fetchall():
+                got.setdefault((sid, day), []).append((m, h))
+        cur.execute("SELECT count(*) FROM server_mods")
+        assert cur.fetchone()[0] == sum(map(len, want.values()))   # the old table is left alone
+    assert got == want
+    assert db.migrate_mod_lists(conn) is None

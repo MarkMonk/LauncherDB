@@ -8,7 +8,10 @@ Over the last WINDOW_DAYS days, looking only at checks where it shows players, a
 servers.excluded = 'flat_count' when either:
   - over_slots: it shows more players than it has slots in OVER_SHARE+ of them (MIN_OVER_CHECKS+), or
   - flat: it averages MIN_PLAYERS+, and one exact number makes up FLAT_SHARE+ of at least
-    MIN_CHECKS checks that span MIN_SPAN_HOURS+.
+    MIN_CHECKS checks that span MIN_SPAN_HOURS+, or
+  - steady: in the last STEADY_HOURS it peaked at STEADY_PLAYERS+ and never fell below STEADY_SHARE
+    of that peak, day or night (23 Dec 2026: one server never went under 78%; of the other eight
+    with 50+ players the steadiest went down to 30%).
 Marked servers leave the feed, charts, stats and reports; their checks are still stored. Checked
 again after every check: once the numbers move normally the server comes back by itself (within
 about half the window). Servers marked 'genuine' by hand are never excluded.
@@ -28,6 +31,10 @@ MIN_CHECKS = 20
 MIN_SPAN_HOURS = 48
 OVER_SHARE = 0.5
 MIN_OVER_CHECKS = 3
+STEADY_HOURS = 48
+STEADY_PLAYERS = 50
+STEADY_SHARE = 0.75
+STEADY_MIN_SPAN_HOURS = 42    # of the 48, so a new server has to be watched for two nights
 
 _SQL = """
 WITH c AS (
@@ -43,17 +50,26 @@ g AS (
            count(*) FILTER (WHERE max_players > 0 AND p > max_players) AS over
     FROM c WHERE p > 0 GROUP BY server_id
 ),
+st AS (
+    SELECT server_id, min(p) AS low, max(p) AS high FROM c
+    WHERE checked_at > %(now)s - make_interval(hours => %(st_hours)s)
+    GROUP BY server_id
+    HAVING max(p) >= %(st_players)s AND min(p) >= %(st_share)s * max(p) AND count(*) >= %(min_checks)s
+       AND extract(epoch FROM max(checked_at) - min(checked_at)) / 3600 >= %(st_span)s
+),
 f AS (
     SELECT g.*, (SELECT count(*) FROM c WHERE c.server_id = g.server_id AND c.p = g.usual)::float / g.checks AS share
     FROM g WHERE g.avg >= %(min_players)s OR g.over > 0
 )
 SELECT s.id, host(s.ip) || ':' || s.game_port, s.current_name, f.slots, f.usual, round(f.share::numeric, 2)::float,
-       f.checks, f.over >= %(min_over)s AND f.over >= %(over_share)s * f.checks AS over_slots
-FROM f JOIN servers s ON s.id = f.server_id
+       f.checks, f.over >= %(min_over)s AND f.over >= %(over_share)s * f.checks AS over_slots,
+       st.low, st.high
+FROM f JOIN servers s ON s.id = f.server_id LEFT JOIN st ON st.server_id = f.server_id
 WHERE s.override IS DISTINCT FROM 'genuine'
   AND ((f.over >= %(min_over)s AND f.over >= %(over_share)s * f.checks)
        OR (f.avg >= %(min_players)s AND f.share >= %(flat_share)s AND f.checks >= %(min_checks)s
-           AND f.span_h >= %(min_span)s))
+           AND f.span_h >= %(min_span)s)
+       OR st.server_id IS NOT NULL)
 ORDER BY f.avg DESC
 """
 
@@ -61,7 +77,8 @@ ORDER BY f.avg DESC
 def find(cur, now: dt.datetime) -> list[tuple]:
     cur.execute(_SQL, {"now": now, "days": WINDOW_DAYS, "min_players": MIN_PLAYERS, "flat_share": FLAT_SHARE,
                        "min_checks": MIN_CHECKS, "min_span": MIN_SPAN_HOURS, "over_share": OVER_SHARE,
-                       "min_over": MIN_OVER_CHECKS})
+                       "min_over": MIN_OVER_CHECKS, "st_hours": STEADY_HOURS, "st_players": STEADY_PLAYERS,
+                       "st_share": STEADY_SHARE, "st_span": STEADY_MIN_SPAN_HOURS})
     return cur.fetchall()
 
 
@@ -80,6 +97,6 @@ def evaluate(conn, now: dt.datetime | None = None) -> dict:
     if rows or back:
         log.info("Flat player counts: %s %s%s", out,
                  [{"address": a, "name": (n or "")[:40], "slots": sl, "usual": u, "share": sh, "checks": c,
-                   "over_slots": o} for _, a, n, sl, u, sh, c, o in rows],
+                   "over_slots": o, "never_empty": [lo, hi] if hi else None} for _, a, n, sl, u, sh, c, o, lo, hi in rows],
                  f" restored: {back}" if back else "")
     return out

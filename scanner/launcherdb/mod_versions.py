@@ -262,10 +262,11 @@ def _checks(conn, now: dt.datetime, latest: dt.datetime, started: dt.datetime, e
         explained, unexplained = cur.fetchone()
         out["new_hashes"] = {"after_an_update": explained, "without_an_update": unexplained}
 
-        # The same server, the same mod, yesterday's hash vs today's (server_mods keeps each day's
+        # The same server, the same mod, yesterday's hash vs today's (server_mod_lists gives each day's
         # last list). A change with no Workshop update of that mod around it means something other
         # than the version changed the hash.
-        cur.execute("SELECT max(date) FROM server_mods WHERE date >= %s::date - 1 AND hash IS NOT NULL", (now,))
+        cur.execute("SELECT max(to_date) FROM server_mod_lists WHERE to_date >= %s::date - 1 AND hashes IS NOT NULL",
+                    (now,))
         day = cur.fetchone()[0]
         same = {"day": day.isoformat() if day else None}
         if day:
@@ -277,9 +278,9 @@ def _checks(conn, now: dt.datetime, latest: dt.datetime, started: dt.datetime, e
                                      AND h.first_seen < %(day)s::date) AS known,
                            EXISTS (SELECT 1 FROM mod_updates u WHERE u.mod_id = a.mod_id
                                      AND u.updated_at >= %(day)s::date - 2 AND u.updated_at < %(day)s::date + 1) AS upd
-                    FROM server_mods a JOIN server_mods b
-                      ON b.server_id = a.server_id AND b.mod_id = a.mod_id AND b.date = %(day)s::date - 1
-                    WHERE a.date = %(day)s AND a.hash IS NOT NULL AND b.hash IS NOT NULL
+                    FROM server_mods_on(%(day)s::date) a JOIN server_mods_on(%(day)s::date - 1) b
+                      ON b.server_id = a.server_id AND b.mod_id = a.mod_id
+                    WHERE a.hash IS NOT NULL AND b.hash IS NOT NULL
                 )
                 SELECT count(*), count(*) FILTER (WHERE changed AND upd), count(*) FILTER (WHERE changed AND NOT upd),
                        count(*) FILTER (WHERE changed AND NOT upd AND known)
@@ -297,10 +298,10 @@ def _checks(conn, now: dt.datetime, latest: dt.datetime, started: dt.datetime, e
                 cur.execute(
                     """
                     SELECT a.mod_id, coalesce(m.title, m.name_on_servers), count(*) AS servers
-                    FROM server_mods a JOIN server_mods b
-                      ON b.server_id = a.server_id AND b.mod_id = a.mod_id AND b.date = %(day)s::date - 1
+                    FROM server_mods_on(%(day)s::date) a JOIN server_mods_on(%(day)s::date - 1) b
+                      ON b.server_id = a.server_id AND b.mod_id = a.mod_id
                     LEFT JOIN mods m ON m.workshop_id = a.mod_id
-                    WHERE a.date = %(day)s AND a.hash <> b.hash
+                    WHERE a.hash <> b.hash
                       AND NOT EXISTS (SELECT 1 FROM mod_hashes h WHERE h.mod_id = a.mod_id AND h.hash = a.hash
                                         AND h.first_seen < %(day)s::date)
                       AND NOT EXISTS (SELECT 1 FROM mod_updates u WHERE u.mod_id = a.mod_id

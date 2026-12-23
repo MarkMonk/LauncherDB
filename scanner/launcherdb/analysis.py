@@ -396,14 +396,10 @@ week AS (
     FROM server_snapshots WHERE date > (%(now)s::date - 7)
     GROUP BY server_id
 ),
-mod_day AS (
-    SELECT server_id, max(date) AS date FROM server_mods
-    WHERE date > (%(now)s::date - 3) GROUP BY server_id
-),
 mods AS (
-    SELECT sm.server_id, array_agg(sm.mod_id ORDER BY sm.mod_id) AS mods
-    FROM server_mods sm JOIN mod_day d ON d.server_id = sm.server_id AND d.date = sm.date
-    GROUP BY sm.server_id
+    SELECT DISTINCT ON (server_id) server_id, ARRAY(SELECT unnest(mod_ids) ORDER BY 1) AS mods
+    FROM server_mod_lists WHERE to_date > (%(now)s::date - 3) AND mod_ids <> '{}'
+    ORDER BY server_id, to_date DESC
 )
 SELECT a.id, host(a.ip), a.query_port, a.steam_id, coalesce(a.current_name, ''), a.map_name,
        a.version, a.override, a.first_seen, a.last_answered,

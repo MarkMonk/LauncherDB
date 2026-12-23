@@ -16,8 +16,8 @@ log = logging.getLogger(__name__)
 _SQL = """
 WITH t AS (SELECT %(t)s::timestamptz AS t),
 mods AS (
-    SELECT server_id, count(*) AS n FROM server_mods
-    WHERE date = (SELECT max(date) FROM server_mods) GROUP BY server_id
+    SELECT server_id, cardinality(mod_ids) AS n FROM server_mod_lists
+    WHERE mod_ids <> '{}' AND to_date = (SELECT max(to_date) FROM server_mod_lists WHERE mod_ids <> '{}')
 ),
 week AS (
     SELECT server_id, sum(players_sum)::real / nullif(sum(checks), 0) AS avg

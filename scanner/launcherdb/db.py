@@ -222,21 +222,13 @@ def record_mods(cur, server_id: int, now: dt.datetime | dt.date, mods: list[tupl
             """,
             (wid, name),
         )
-    rows, seen = [], set()
+    lst, hs, seen = [], [], set()
     for order, wid in enumerate(ids):
         if wid not in seen:
             seen.add(wid)
-            rows.append((wid, order, source, hashes[order] if hashes and order < len(hashes) else None))
-    cur.execute("SELECT mod_id, load_order, source, hash FROM server_mods WHERE server_id = %s AND date = %s "
-                "ORDER BY load_order", (server_id, date))
-    if [tuple(r) for r in cur.fetchall()] != rows:   # today's rows only rewritten when the list changed
-        cur.execute("DELETE FROM server_mods WHERE server_id = %s AND date = %s", (server_id, date))
-        for wid, order, src, h in rows:
-            cur.execute(
-                """INSERT INTO server_mods (server_id, mod_id, date, load_order, source, hash)
-                   VALUES (%s, %s, %s, %s, %s, %s)""",
-                (server_id, wid, date, order, src, h),
-            )
+            lst.append(wid)
+            hs.append(hashes[order] if hashes and order < len(hashes) else None)
+    _store_list(cur, server_id, date, lst, hs if any(h is not None for h in hs) else None, source)
     cur.execute(
         """
         UPDATE servers SET
@@ -250,6 +242,70 @@ def record_mods(cur, server_id: int, now: dt.datetime | dt.date, mods: list[tupl
         """,
         {"ids": ids, "hashes": hashes, "dlcs": dlcs, "at": at, "source": source, "sid": server_id},
     )
+
+
+def _store_list(cur, server_id: int, date: dt.date, ids: list[int], hashes: list | None, source: str) -> None:
+    """Keep server_mod_lists current: the same list only gets a later end date (once a day), a new
+    one a row of its own. A list that changes during the day replaces that day's."""
+    cur.execute("SELECT from_date, to_date, mod_ids, hashes, source FROM server_mod_lists "
+                "WHERE server_id = %s ORDER BY from_date DESC LIMIT 1", (server_id,))
+    row = cur.fetchone()
+    day = dt.timedelta(days=1)
+    if row:
+        first, last = row[0], row[1]
+        same = (row[2], row[3], row[4]) == (ids, hashes, source)
+        if last >= date and same:
+            return
+        if last == date - day and same:
+            cur.execute("UPDATE server_mod_lists SET to_date = %s WHERE server_id = %s AND from_date = %s",
+                        (date, server_id, first))
+            return
+        if last >= date > first:   # used until yesterday; today's list is the new one
+            cur.execute("UPDATE server_mod_lists SET to_date = %s WHERE server_id = %s AND from_date = %s",
+                        (date - day, server_id, first))
+    cur.execute("""INSERT INTO server_mod_lists (server_id, from_date, to_date, mod_ids, hashes, source)
+                   VALUES (%s, %s, %s, %s::bigint[], %s::bigint[], %s)
+                   ON CONFLICT (server_id, from_date) DO UPDATE SET to_date = EXCLUDED.to_date,
+                       mod_ids = EXCLUDED.mod_ids, hashes = EXCLUDED.hashes, source = EXCLUDED.source""",
+                (server_id, date, date, ids, hashes, source))
+
+
+def migrate_mod_lists(conn) -> int | None:
+    """One-off: the day-by-day server_mods rows as server_mod_lists. The old table is left as it is.
+    Every day's list is compared afterwards; on any difference nothing is kept and this raises."""
+    if meta_get(conn, "mod_lists_migrated"):
+        return None
+    with conn.cursor() as cur:
+        cur.execute("SET LOCAL max_parallel_workers_per_gather = 0")   # containers have little shared memory
+        cur.execute("""
+            CREATE TEMP TABLE _days ON COMMIT DROP AS
+            SELECT server_id, date, array_agg(mod_id ORDER BY load_order, mod_id) AS ids,
+                   array_agg(hash ORDER BY load_order, mod_id) AS hashes, min(source) AS source
+            FROM server_mods GROUP BY server_id, date""")
+        cur.execute("UPDATE _days SET hashes = NULL WHERE cardinality(array_remove(hashes, NULL)) = 0")
+        cur.execute("""
+            INSERT INTO server_mod_lists (server_id, from_date, to_date, mod_ids, hashes, source)
+            SELECT server_id, min(date), max(date), min(ids), min(hashes), min(source)
+            FROM (SELECT *, sum(new) OVER (PARTITION BY server_id ORDER BY date) AS spell
+                  FROM (SELECT *, CASE WHEN lag(date) OVER w = date - 1 AND lag(ids) OVER w = ids
+                                        AND lag(hashes) OVER w IS NOT DISTINCT FROM hashes
+                                        AND lag(source) OVER w = source THEN 0 ELSE 1 END AS new
+                        FROM _days WINDOW w AS (PARTITION BY server_id ORDER BY date)) a) b
+            GROUP BY server_id, spell""")
+        n = cur.rowcount
+        cur.execute("""
+            SELECT (SELECT count(*) FROM _days),
+                   (SELECT coalesce(sum(to_date - from_date + 1), 0) FROM server_mod_lists),
+                   (SELECT count(*) FROM _days d JOIN server_mod_lists l ON l.server_id = d.server_id
+                      AND d.date BETWEEN l.from_date AND l.to_date AND l.mod_ids = d.ids
+                      AND l.hashes IS NOT DISTINCT FROM d.hashes)""")
+        days, covered, equal = cur.fetchone()
+        if not days == covered == equal:
+            conn.rollback()
+            raise RuntimeError(f"Mod list copy doesn't match: {days} days, {covered} covered, {equal} equal")
+    meta_set(conn, "mod_lists_migrated", f"{days} days in {n} rows")   # commits the copy with it
+    log.info("Mod lists copied: %d server-days now in %d rows, all days checked equal", days, n)
+    return n
 
 
 def backfill_last_populated(conn) -> int:

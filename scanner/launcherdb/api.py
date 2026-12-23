@@ -783,8 +783,10 @@ def server(request: Request, game: str, server_id: int, key: Key = Depends(requi
                 SELECT m.workshop_id AS id, coalesce(m.title, m.name_on_servers) AS title, sm.load_order,
                        m.file_size, m.updated_at, m.status,
                        sm.mod_id = ANY(coalesce(s.mods_outdated, '{}')) AS outdated
-                FROM server_mods sm JOIN mods m ON m.workshop_id = sm.mod_id JOIN servers s ON s.id = sm.server_id
-                WHERE sm.server_id = %s AND sm.date = (SELECT max(date) FROM server_mods WHERE server_id = %s)
+                FROM server_mods_on((SELECT max(to_date) FROM server_mod_lists
+                                     WHERE server_id = %s AND mod_ids <> '{}')) sm
+                JOIN mods m ON m.workshop_id = sm.mod_id JOIN servers s ON s.id = sm.server_id
+                WHERE sm.server_id = %s
                 ORDER BY sm.load_order""", (server_id, server_id))
             # outdated: the server runs an older version than the Workshop's (players may not be able to join)
         out["names"] = _rows(g, """SELECT name, first_seen, last_seen FROM server_names WHERE server_id = %s
@@ -931,8 +933,8 @@ def mods(request: Request, game: str, key: Key = Depends(require_key),
         rows = _rows(g, f"""
             WITH used AS (
                 SELECT sm.mod_id, count(*) AS servers, coalesce(sum(c.players), 0) AS players
-                FROM server_mods sm JOIN server_current c ON c.server_id = sm.server_id
-                WHERE sm.date = (SELECT max(date) FROM server_mods) GROUP BY sm.mod_id
+                FROM server_mods_on((SELECT max(to_date) FROM server_mod_lists WHERE mod_ids <> '{{}}')) sm
+                JOIN server_current c ON c.server_id = sm.server_id GROUP BY sm.mod_id
             )
             SELECT m.workshop_id AS id, coalesce(m.title, m.name_on_servers) AS title, m.subscribers,
                    m.updated_at, m.file_size, m.status, u.servers, u.players,
@@ -962,8 +964,9 @@ def mod(request: Request, game: str, mod_id: int, key: Key = Depends(require_key
         m.update(_mod_links(g, mod_id))
         m["servers"] = _rows(g, """
             SELECT c.server_id AS id, c.name, c.map, c.players, c.max_players, c.country
-            FROM server_mods sm JOIN server_current c ON c.server_id = sm.server_id
-            WHERE sm.mod_id = %s AND sm.date = (SELECT max(date) FROM server_mods)
+            FROM server_mods_on((SELECT max(to_date) FROM server_mod_lists WHERE mod_ids <> '{}')) sm
+            JOIN server_current c ON c.server_id = sm.server_id
+            WHERE sm.mod_id = %s
             ORDER BY c.players DESC NULLS LAST LIMIT 100""", (mod_id,))
         m["updates"] = [r["updated_at"] for r in _rows(
             g, "SELECT updated_at FROM mod_updates WHERE mod_id = %s ORDER BY updated_at DESC LIMIT 200", (mod_id,))]

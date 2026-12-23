@@ -182,6 +182,11 @@ def serve() -> None:
     n = playerlist.rejudge(conn)  # apply player-list rule changes to recent checks
     if n:
         log.info("Re-judged %d stored player-list checks", n)
+    try:
+        db.migrate_mod_lists(conn)   # before anything reads mod lists
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Copying the old mod lists failed; the old table is untouched")
     scan.analyse(conn)   # apply exclusion and threshold changes now, not at the next check
     _history_catch_up(conn)
     conn.close()
