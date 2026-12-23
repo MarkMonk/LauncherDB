@@ -90,3 +90,11 @@ def test_named_list_steam_does_not_back_is_fake_on_dayz(monkeypatch):
     assert playerlist.verdict(127, 0, blank) == "confirmed"         # real DayZ lists are blank
     monkeypatch.setattr(config, "IS_DAYZ", False)                   # other games do send names
     assert playerlist.verdict(127, 0, made_up) == "confirmed"
+
+
+def test_list_cannot_disprove_a_claim_it_cannot_carry():
+    """Rusty Moose, Atlas and WARBANDITS (Rust, 23 Dec 2026): 400+ players, cut-off lists."""
+    part = ListSummary.of([Player(f"p{i}", 0, 60.0 * i + 5) for i in range(144)])
+    assert playerlist.verdict(400, 300, part) is None
+    assert playerlist.verdict(400, 0, ListSummary.of([])) == "fake"       # an empty list still does
+    assert playerlist.verdict(220, 10, part) == "fake"                    # 144 of 220 is under 70%

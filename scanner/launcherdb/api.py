@@ -508,7 +508,7 @@ def _history_doc(g: str, server_id: int, days: int, now: dt.datetime) -> dict:
         raise HTTPException(404, "No such server in the launcher feed")
     points = _rows(g, f"""
         SELECT (extract(epoch FROM checked_at) * 1000)::bigint AS t, {_HISTORY_COUNT} AS players,
-               max_players, online
+               max_players, online OR coalesce(steam_players, 0) > 0 AS online   -- Steam saw players: it was up
         FROM player_checks WHERE server_id = %s AND checked_at > %s
         UNION ALL
         SELECT (extract(epoch FROM checked_at) * 1000)::bigint, players, max_players, true

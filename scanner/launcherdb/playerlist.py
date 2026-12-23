@@ -56,6 +56,8 @@ def verdict(claimed: int | None, steam: int | None, s: ListSummary | None) -> st
         return None  # not claiming more than Steam lists: nothing to settle
     if s.count >= config.PLAYER_LIST_FULL:
         return None       # a full reply (about 250 entries is all A2S carries) can't settle a bigger claim
+    if claimed > config.PLAYER_LIST_FULL and s.count > 0:
+        return None       # nor can any list for a claim above that: big Rust servers send a cut-off one
     if s.count < claimed * config.PLAYER_LIST_MATCH:
         return "fake"     # the list is empty or far shorter than the claim
     if (config.IS_DAYZ and s.count >= 20 and s.named >= config.LIST_NAMED_FAKE * s.count

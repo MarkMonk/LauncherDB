@@ -53,6 +53,9 @@ POINTS = {
 }
 
 
+SILENT_MIN_PEAK = 10       # Steam's count, highest of the last 24 hours
+
+
 @dataclass
 class ServerFacts:
     id: int
@@ -198,6 +201,43 @@ def find_duplicates(facts: list[ServerFacts], prints: dict[int, str | None]) -> 
     return links
 
 
+DISTINCT_MIN_PEAK = 5
+DISTINCT_MIN_CHECKS = 3
+
+
+def distinct(a: dict, b: dict) -> bool:
+    """Two servers' player counts per check (last 24 h): do they show two separate servers? One
+    server listed twice has the same count in both listings at the same moment."""
+    pairs = [(a[t], b[t]) for t in a.keys() & b.keys() if max(a[t], b[t]) >= DISTINCT_MIN_PEAK]
+    if len(pairs) < DISTINCT_MIN_CHECKS:
+        return False
+    return sum(abs(x - y) > max(2, 0.1 * max(x, y)) for x, y in pairs) >= 0.5 * len(pairs)
+
+
+def drop_distinct(conn, facts: list[ServerFacts], links: dict[int, Link], now: dt.datetime) -> int:
+    """Remove fingerprint links between servers that both have players, in different numbers
+    (operators run several servers with one name, e.g. NORTHWIND's six on 144.217.180.3)."""
+    peak = {f.id: f.peak_24h or 0 for f in facts}
+    ask = {i: link.main_id for i, link in links.items() if link.method.startswith("fingerprint")
+           and peak[i] >= DISTINCT_MIN_PEAK and peak[link.main_id] >= DISTINCT_MIN_PEAK}
+    if not ask:
+        return 0
+    series: dict[int, dict] = defaultdict(dict)
+    with conn.cursor() as cur:
+        cur.execute("""SELECT server_id, checked_at,
+                              CASE WHEN list_verdict = 'confirmed' THEN a2s_players
+                                   ELSE LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players)) END
+                       FROM player_checks WHERE server_id = ANY(%s) AND checked_at > %s - interval '24 hours'""",
+                    (sorted(set(ask) | set(ask.values())), now))
+        for sid, at, n in cur.fetchall():
+            if n is not None:
+                series[sid][at] = n
+    out = [i for i, main in ask.items() if distinct(series[i], series[main])]
+    for i in out:
+        del links[i]
+    return len(out)
+
+
 # ---------------------------------------------------------------- trust score
 
 def _version_key(v: str | None) -> tuple[int, int] | None:
@@ -220,6 +260,12 @@ def build_context(facts: list[ServerFacts], now: dt.datetime, data_since: dt.dat
     versions = Counter(v for f in facts if f.answered_24h and (v := _version_key(f.version)))
     current = versions.most_common(1)[0][0] if versions else None
     return Context(now, Counter(f.ip for f in facts), current, data_since, farm_ips or {}, fake_asns or {})
+
+
+def silent_but_busy(f: ServerFacts) -> bool:
+    """Never answers our queries, but Steam lists it with players: real servers behind a filter
+    (23 Dec 2026: Brits PvE Worlds US with 331 players, the LUNARUST network, OrigemZ)."""
+    return f.answered_24h == 0 and (f.steam_players or 0) > 0 and (f.peak_24h or 0) >= SILENT_MIN_PEAK
 
 
 def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
@@ -280,7 +326,9 @@ def score(f: ServerFacts, ctx: Context) -> tuple[int, list[dict]]:
 
     if f.days_7d >= config.TRUST_MIN_HISTORY_DAYS and f.checks_7d:
         ratio = f.answered_7d / f.checks_7d
-        if ratio < 0.5:
+        if silent_but_busy(f):
+            pass    # "not_answering" says it already: some hosts' filters block our queries
+        elif ratio < 0.5:
             add("low_uptime", f"Answered {ratio:.0%} of checks over the last {f.days_7d} days")
         elif ratio < 0.8:
             add("patchy_uptime", f"Answered {ratio:.0%} of checks over the last {f.days_7d} days")
@@ -396,6 +444,9 @@ def run(conn, now: dt.datetime | None = None) -> dict:
         return {"servers": 0}
     prints = {f.id: fingerprint(f) for f in facts}
     links = find_duplicates(facts, prints)
+    split = drop_distinct(conn, facts, links, now)
+    if split:
+        log.info("Same name, map, slots, mods and version but different player counts, so not duplicates: %d", split)
     ctx = build_context(facts, now, _data_since(conn) or now, _farm_ips(conn, now), _fake_asns(conn))
 
     rows = []

@@ -198,7 +198,7 @@ SELECT c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c.playe
        d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
        d.online AS discord_online, d.status AS discord_status
 FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
-WHERE c.online AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
+WHERE (c.online OR c.players > 0) AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
 ORDER BY c.players DESC NULLS LAST, c.server_id
 """
 
@@ -247,7 +247,7 @@ SELECT c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c.map, 
        d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
        d.online AS discord_online, d.status AS discord_status
 FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
-WHERE c.online AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
+WHERE (c.online OR c.players > 0) AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
 ORDER BY c.players DESC NULLS LAST, c.server_id
 """
 
@@ -306,7 +306,7 @@ SELECT c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c.map, 
        d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
        d.online AS discord_online, d.status AS discord_status
 FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
-WHERE c.online AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
+WHERE (c.online OR c.players > 0) AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
 ORDER BY c.players DESC NULLS LAST, c.server_id
 """
 
@@ -361,7 +361,7 @@ _COMMON = """c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c
        d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
        d.online AS discord_online, d.status AS discord_status
 FROM server_current c LEFT JOIN discord_invites d ON d.link = c.discord
-WHERE c.online AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
+WHERE (c.online OR c.players > 0) AND (c.trust_score IS NULL OR c.trust_score >= %(min_trust)s)
 ORDER BY c.players DESC NULLS LAST, c.server_id"""
 RUST_SQL = "SELECT " + _COMMON
 SDTD_SQL = "SELECT c.list_info, " + _COMMON

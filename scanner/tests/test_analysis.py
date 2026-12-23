@@ -117,3 +117,11 @@ def test_player_list_settles_inflation():
     real = facts(2, a2s_players=60, steam_players=0, inflated_24h=12, list_confirmed_24h=1)
     s, reasons = analysis.score(real, ctx([real]))
     assert s == 100 and [r["code"] for r in reasons] == ["list_confirms_players"]
+
+
+def test_silent_server_with_players_is_not_punished_twice():
+    kw = dict(answered_24h=0, checks_24h=12, answered_7d=0, checks_7d=80, days_7d=7, last_answered=None, a2s_players=None)
+    busy, quiet = (facts(n, steam_players=n, peak_24h=n, **kw) for n in (300, 2))
+    c = ctx([busy, quiet])
+    assert analysis.score(busy, c)[0] == 60 and [r["code"] for r in analysis.score(busy, c)[1]] == ["not_answering"]
+    assert analysis.score(quiet, c)[0] == 35

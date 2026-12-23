@@ -2099,7 +2099,7 @@ def test_left_out_report_and_list_info(conn, monkeypatch):
     current.refresh(conn, now)
     r = left_out.run_and_log(conn)
     assert {k: (v["servers"], v["steam_players"]) for k, v in r.items()} == {
-        "no answer": (1, 300), "duplicate": (1, 40), "low trust": (1, 30), "excluded:fake_network": (1, 20)}
+        "duplicate": (1, 40), "low trust": (1, 30), "excluded:fake_network": (1, 20)}
     assert r["duplicate"]["top"][0][4:] == ["10.66.0.1:2", "In feed", 9]
     # 7 Days to Die: settings from the list entry reach the API table
     for k, v in {"IS_SDTD": True, "IS_DAYZ": False, "WANTS_SETTINGS": True, "GAME": "7dtd"}.items():
@@ -2113,3 +2113,26 @@ def test_left_out_report_and_list_info(conn, monkeypatch):
         info = cur.fetchone()[0]
     assert info["day"] == 148 and info["xp"] == 75 and json.dumps(info)
 
+
+def test_same_name_servers_with_different_counts_are_not_duplicates(conn):
+    from launcherdb import analysis
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    counts = {"a": [31, 40, 35, 28], "b": [13, 22, 19, 9], "c": [31, 41, 35, 28], "d": [0, 0, 0, 0]}   # c: a listed twice
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM player_checks")
+        ids = {}
+        for n, (k, series) in enumerate(counts.items()):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, last_answered, current_name, map_name)
+                           VALUES ('dayz', '10.55.0.1', %s, now(), now(), now(), 'NORTHWIND Chernarus', 'x') RETURNING id""", (n + 1,))
+            ids[k] = cur.fetchone()[0]
+            for i, p in enumerate(series):
+                cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players, online)
+                               VALUES (%s, %s, %s, %s, 60, true)""", (ids[k], now - dt.timedelta(hours=2 * i), p, p))
+    conn.commit()
+    analysis.run(conn, now)
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, main_server_id FROM servers WHERE id = ANY(%s)", (list(ids.values()),))
+        main = dict(cur.fetchall())
+    assert main[ids["b"]] is None                       # its own server
+    twins = {ids["a"], ids["c"]}
+    assert sum(main[i] is None for i in twins) == 1 and main[ids["d"]] in twins

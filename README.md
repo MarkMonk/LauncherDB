@@ -336,6 +336,11 @@ trust, restarts, reports and daily averages still use regular checks only. Each 
 After every regular check `left_out.py` logs `LAUNCHERDB_LEFT_OUT`: servers Steam lists with players
 that the feed doesn't show, by reason (excluded, duplicate, low trust, no answer), biggest first.
 
+The first report (23 Dec 2026) led to three fixes: a listed server that doesn't answer our query
+stays in the feed while Steam shows players; one that never answers but has 10+ players on Steam
+isn't also marked down for uptime; and same-named servers with different player counts aren't
+duplicates (`analysis.distinct`). A player list can't disprove a claim above `PLAYER_LIST_FULL`.
+
 ### Rust connected times (measured only)
 
 Rust lists with bots do advance, so the DayZ rule doesn't fit. Since 22 Dec 2026 each Rust check
