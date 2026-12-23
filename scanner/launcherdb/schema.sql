@@ -515,3 +515,14 @@ WHERE error ~* '(key|token|password|secret)=[^*]';
 
 -- Server inflates its own player count (both signs in suspect_counts.py): counted at Steam's figure.
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS inflated_count BOOLEAN NOT NULL DEFAULT false;
+
+-- Quick checks between regular ones (quick.py): honest count of servers that had players in the
+-- last day. Kept 14 days; only the feed and the public history charts use them.
+CREATE TABLE IF NOT EXISTS quick_checks (
+    server_id   BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    checked_at  TIMESTAMPTZ NOT NULL,
+    players     INTEGER     NOT NULL,
+    max_players INTEGER,
+    PRIMARY KEY (server_id, checked_at)
+);
+CREATE INDEX IF NOT EXISTS quick_checks_time_idx ON quick_checks (checked_at);

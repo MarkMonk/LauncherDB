@@ -461,6 +461,11 @@ def test_public_server_history(client):
     assert set(doc["daily"][0]) == {"date", "avg", "peak"}
     assert len(client.get(url + "?days=14").json()["points"]) == 5
     assert len(client.get(url + "?days=1").json()["points"]) == 3
+    with psycopg.connect(URL) as c, c.cursor() as cur:        # a quick check in between (quick.py)
+        cur.execute("INSERT INTO quick_checks VALUES (%s, %s, 55, 60)", (ids["Busy"], now - dt.timedelta(hours=2)))
+    api._history.clear()
+    r = client.get(url)
+    assert [p["players"] for p in r.json()["points"]] == [58, 0, 5, 55, 42] and r.json()["peak24h"] == 55
     etag = r.headers["etag"]
     api._history.clear()                                      # rebuilt later: same data, same ETag
     assert client.get(url, headers={"If-None-Match": "W/" + etag}).status_code == 304

@@ -1703,24 +1703,84 @@ def test_list_guard(conn):
     list_guard.check(conn, "light", 5301)
 
 
-def test_scum_is_checked_every_30_minutes(monkeypatch):
-    from apscheduler.triggers.cron import CronTrigger
-
+@pytest.mark.parametrize("game, regular", [
+    ("scum", ("22 1-23/2 * * *", "52 8 * * *")), ("asa", ("52 */2 * * *", "")), ("pz", ("52 1-23/2 * * *", "")),
+    ("dayz", ("37 */2 * * *", "7 4 * * *")), ("rust", ("7 1-23/2 * * *", ""))])
+def test_every_30_minutes(monkeypatch, game, regular):
     from launcherdb import config, main
-    monkeypatch.setattr(config, "EXTRA_CHECKS_CRON", config._EXTRA_CHECKS["scum"])
-    crons = main.extra_checks() + [CronTrigger.from_crontab(c, timezone="UTC")
-                                   for c in ("22 1-23/2 * * *", "52 8 * * *")]     # light and full
-    day = dt.datetime(2026, 12, 23, tzinfo=dt.timezone.utc)
+    crons = main.triggers(";".join(regular)) + main.triggers(config._EXTRA_CHECKS.get(game, "")
+                                                             or config._QUICK_CHECKS[game])
+    day = dt.datetime(2026, 12, 24, tzinfo=dt.timezone.utc)
     times = []
     for c in crons:
         t = c.get_next_fire_time(None, day)
         while t < day + dt.timedelta(days=1):
             times.append(t)
             t = c.get_next_fire_time(t, t + dt.timedelta(seconds=1))
-    times.sort()
+    times.sort()     # no two at the same minute, none missing
     assert len(times) == 48 and {b - a for a, b in zip(times, times[1:])} == {dt.timedelta(minutes=30)}
-    monkeypatch.setattr(config, "EXTRA_CHECKS_CRON", "")
-    assert main.extra_checks() == []
+
+
+def test_quick_count():
+    from launcherdb.quick import count
+    assert count(50, 20, 21, "confirmed", None) == 50        # filled up since: its list backs it
+    assert count(95, 0, 95, "inflated", "inflated") == 0     # known to inflate: Steam's figure
+    assert count(120, 3, 120, "fake", "fake") == 3
+    assert count(20, 50, 50, None, None) == 20               # emptied since
+    assert count(700, 640, 650, None, None) == 700           # list too long to judge, honest before
+    assert count(700, 10, 650, None, "fake") == 10
+
+
+@pytest.mark.asyncio
+async def test_quick_check(conn, monkeypatch):
+    from launcherdb import a2s, config, current, quick
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    then = now - dt.timedelta(minutes=30)
+    rows = {   # name: (last own, last Steam, trust, hours since players)
+        "Filling": (10, 10, 90, 1), "Silent": (30, 30, 90, 1), "Idle": (0, 0, 90, 90), "Shady": (9, 9, 20, 1)}
+    ids = {}
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM player_checks")
+        cur.execute("DELETE FROM server_current")
+        for n, (name, (own, st, trust, ago)) in enumerate(rows.items()):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, game_port, first_seen, last_seen, current_name,
+                               trust_score, last_populated) VALUES ('dayz', %s, 1, 2, now(), now(), %s, %s, %s)
+                           RETURNING id""", (f"10.88.0.{n + 1}", name, trust, now - dt.timedelta(hours=ago)))
+            ids[name] = cur.fetchone()[0]
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players,
+                               online) VALUES (%s, %s, %s, %s, 60, true)""", (ids[name], then, st, own))
+    conn.commit()
+    current.refresh(conn, then)
+    asked = []
+
+    async def info(ip, port, timeout=2.5):
+        asked.append(ip)
+        if ip == "10.88.0.2":
+            raise TimeoutError
+        return a2s.ServerInfo("Filling", "enoch", "dayz", "DayZ", 0, 45, 60, 0, "d", "l", False, True, "1",
+                              keywords="battleye,lqs7")
+
+    async def players(ip, port, timeout=2.5):
+        return [a2s.Player("", 0, 60.0 + 61 * i) for i in range(45)]
+    monkeypatch.setattr(a2s, "query_info", info)
+    monkeypatch.setattr(a2s, "query_players", players)
+    monkeypatch.setattr(config, "QUERY_RATE", 0)
+    r = await quick.check(conn, now)
+    assert (r["asked"], r["answered"], r["players"]) == (2, 1, 45) and set(asked) == {"10.88.0.1", "10.88.0.2"}
+    with conn.cursor() as cur:
+        cur.execute("SELECT server_id, players, queue, checked_at FROM server_current ORDER BY server_id")
+        got = {x[0]: x[1:] for x in cur.fetchall()}
+        assert got[ids["Filling"]] == (45, 7, then)                   # regular check time stays
+        assert got[ids["Silent"]][0] == 30                            # no reply: left as it was
+        cur.execute("SELECT server_id, players FROM quick_checks")
+        assert cur.fetchall() == [(ids["Filling"], 45)]
+        cur.execute("SELECT count(*) FROM player_checks WHERE checked_at = %s", (now,))
+        assert cur.fetchone()[0] == 0
+    conn.commit()
+    await quick.check(conn, now + dt.timedelta(days=15))              # old rows go
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM quick_checks WHERE checked_at = %s", (now,))
+        assert cur.fetchone()[0] == 0
 
 
 def test_list_health(conn):

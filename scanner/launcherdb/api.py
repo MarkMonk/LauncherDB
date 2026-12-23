@@ -10,7 +10,8 @@ POST /v1/admin/keys.
 
 Limits per key: per_minute and per_day (api_keys), counted in memory and saved to
 api_usage every minute. Answers carry an ETag; send it back in If-None-Match to get a
-304 when nothing changed (the data changes once per check, every 2 hours; SCUM every 30 minutes).
+304 when nothing changed (the data changes once per check, every 2 hours; SCUM, ARK and
+Project Zomboid every 30 minutes, busy DayZ and Rust servers too).
 
 Data comes from server_current (rebuilt after every check), check_totals and the daily
 tables of each game's schema (DayZ: public, Rust: rust, 7 Days to Die: sdtd, SCUM: scum,
@@ -370,7 +371,7 @@ app = FastAPI(
     title="LauncherDB API",
     version="1.0",
     description=(
-        "Game servers (DayZ, Rust, 7 Days to Die, SCUM) and DayZ mods, checked every 2 hours (SCUM every 30 minutes), with fake, "
+        "Game servers (DayZ, Rust, 7 Days to Die, SCUM) and DayZ mods, checked every 30 minutes to 2 hours, with fake, "
         "farm and duplicate listings removed and honest player counts. Send your key in the `X-API-Key` "
         "header. Answers carry an ETag: send it back in `If-None-Match` and you get 304 when nothing changed."
         "\n\n**Data credit.** "
@@ -508,22 +509,31 @@ def _history_doc(g: str, server_id: int, days: int, now: dt.datetime) -> dict:
     points = _rows(g, f"""
         SELECT (extract(epoch FROM checked_at) * 1000)::bigint AS t, {_HISTORY_COUNT} AS players,
                max_players, online
-        FROM player_checks WHERE server_id = %s AND checked_at > %s ORDER BY checked_at""",
-        (server_id, now - dt.timedelta(days=days)))
+        FROM player_checks WHERE server_id = %s AND checked_at > %s
+        UNION ALL
+        SELECT (extract(epoch FROM checked_at) * 1000)::bigint, players, max_players, true
+        FROM quick_checks WHERE server_id = %s AND checked_at > %s ORDER BY t""",
+        (server_id, now - dt.timedelta(days=days)) * 2)
+    # the daily average uses regular checks only (evenly spaced); peaks use both
     daily = _rows(g, f"""
         SELECT (checked_at AT TIME ZONE 'UTC')::date AS date, round(avg({_HISTORY_COUNT}))::int AS avg,
                max({_HISTORY_COUNT}) AS peak
         FROM player_checks WHERE server_id = %s AND checked_at >= %s GROUP BY 1 ORDER BY 1""",
         (server_id, dt.datetime.combine(now.date() - dt.timedelta(days=HISTORY_DAILY - 1), dt.time(),
                                         dt.timezone.utc)))
-    peak = _one(g, f"SELECT max({_HISTORY_COUNT}) AS n FROM player_checks WHERE server_id = %s AND checked_at > %s",
-                (server_id, now - dt.timedelta(hours=24)))
+    quick = {r["date"]: r["peak"] for r in _rows(g, """
+        SELECT (checked_at AT TIME ZONE 'UTC')::date AS date, max(players) AS peak
+        FROM quick_checks WHERE server_id = %s GROUP BY 1""", (server_id,))}
+    for r in daily:
+        r["peak"] = max(r["peak"], quick.get(r["date"], 0))
+    day_ago = int((now - dt.timedelta(hours=24)).timestamp() * 1000)   # days is 1 or more
+    last_day = [r["players"] for r in points if r["t"] > day_ago]
     return {
         "id": server_id, "game": g,
         # online: false only where the server didn't answer that check
         "points": [{"t": r["t"], "players": r["players"], "maxPlayers": r["max_players"],
                     **({} if r["online"] else {"online": False})} for r in points],
-        "daily": daily, "peak24h": peak["n"] if peak else None,
+        "daily": daily, "peak24h": max(last_day) if last_day else None,
     }
 
 

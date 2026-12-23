@@ -19,7 +19,7 @@ import time
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from . import analysis, config, db, redact, scan, status
+from . import analysis, config, db, quick, redact, scan, status
 
 log = logging.getLogger("launcherdb")
 _lock = threading.Lock()  # never run two scans at once
@@ -146,9 +146,23 @@ def _history_catch_up(conn) -> None:
         log.exception("History catch-up failed")
 
 
+def triggers(crons: str) -> list[CronTrigger]:
+    return [CronTrigger.from_crontab(c.strip(), timezone="UTC") for c in crons.split(";") if c.strip()]
+
+
 def extra_checks() -> list[CronTrigger]:
-    return [CronTrigger.from_crontab(c.strip(), timezone="UTC")
-            for c in config.EXTRA_CHECKS_CRON.split(";") if c.strip()]
+    return triggers(config.EXTRA_CHECKS_CRON)
+
+
+def _run_quick() -> None:
+    """A quick check (quick.py), unless a regular one is running."""
+    if not _lock.acquire(blocking=False):
+        log.info("Skipping quick check: another scan is still running")
+        return
+    try:
+        asyncio.run(quick.run())
+    finally:
+        _lock.release()
 
 
 def serve() -> None:
@@ -179,6 +193,10 @@ def serve() -> None:
         sched.add_job(_run, trigger, args=["light"], id=f"light-extra-{i}", max_instances=1, coalesce=True)
     if extra:
         log.info("Extra light checks: '%s' (UTC)", config.EXTRA_CHECKS_CRON)
+    for i, trigger in enumerate(triggers(config.QUICK_CHECK_CRON)):
+        sched.add_job(_run_quick, trigger, id=f"quick-{i}", max_instances=1, coalesce=True)
+    if config.QUICK_CHECK_CRON:
+        log.info("Quick checks: '%s' (UTC)", config.QUICK_CHECK_CRON)
     if config.STATUS_EVERY_MIN > 0:
         sched.add_job(status.log_status, "interval", minutes=config.STATUS_EVERY_MIN, id="status",
                       max_instances=1, coalesce=True, next_run_time=dt.datetime.now(dt.timezone.utc))

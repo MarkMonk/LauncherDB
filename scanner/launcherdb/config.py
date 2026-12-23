@@ -92,7 +92,16 @@ LIGHT_CHECK_CRON = os.environ.get("LIGHT_CHECK_CRON", "37 */2 * * *")
 # More light checks between the scheduled ones, for games where a check is quick (cron lines
 # separated by ";", empty = none). SCUM's check is one master-list download and takes about 20
 # seconds: with its :22 (odd hours) checks and the 08:52 full scan these make one every 30 minutes.
-_EXTRA_CHECKS = {"scum": "22 */2 * * *; 52 0-7,9-23 * * *"}
+# ARK (one download, about 50 seconds) and Project Zomboid (under 2 minutes) the same since 23 Dec.
+_EXTRA_CHECKS = {
+    "scum": "22 */2 * * *; 52 0-7,9-23 * * *",
+    "asa": "22 * * * *; 52 1-23/2 * * *",
+    "pz": "22 * * * *; 52 */2 * * *",
+}
+# Quick checks (quick.py): only servers that had players in the last day, for games whose regular
+# check is slow. Not at 04:07, when DayZ's full scan starts.
+_QUICK_CHECKS = {"dayz": "7 0-3,5-23 * * *; 37 1-23/2 * * *", "rust": "37 * * * *; 7 */2 * * *"}
+QUICK_CHECK_CRON = os.environ.get("QUICK_CHECK_CRON", _QUICK_CHECKS.get(GAME, ""))
 EXTRA_CHECKS_CRON = os.environ.get("EXTRA_CHECKS_CRON", _EXTRA_CHECKS.get(GAME, ""))
 RUN_FULL_SCAN_ON_START = os.environ.get("RUN_FULL_SCAN_ON_START", "1") == "1"
 

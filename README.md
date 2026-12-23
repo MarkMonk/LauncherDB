@@ -317,11 +317,19 @@ confirms it, otherwise the lower of the two figures.
 
 ### Extra light checks
 
-`EXTRA_CHECKS_CRON` (cron lines separated by `;`) adds light checks between the scheduled ones. On
-trial since 22 Dec 2026 for SCUM only, whose whole check is one list download (about 20 seconds):
-a check every 30 minutes (:22 and :52). Set it to an empty value to switch them off. Things that
+`EXTRA_CHECKS_CRON` (cron lines separated by `;`) adds light checks between the scheduled ones. SCUM
+(since 22 Dec 2026), ARK and Project Zomboid (23 Dec) are checked every 30 minutes (:22 and :52): their
+whole check takes 20 seconds to 2 minutes. Set it to an empty value to switch them off. Things that
 counted checks now go by time too: a short list is accepted as real only after 3 refusals over
 4+ hours, and SCUM's frozen-list guard remembers 12 hours of lists.
+
+### Quick checks (DayZ, Rust)
+
+`QUICK_CHECK_CRON` runs `quick.py` between the regular checks: it asks only feed servers that had
+players in the last 24 hours, with no Steam list, mods or analysis. Counts go to `quick_checks` (14
+days) and `server_current`, so the feed and the public history update every 30 minutes. Totals,
+trust, restarts, reports and daily averages still use regular checks only. Each run logs
+`Quick check: {...}`. A server that doesn't answer keeps its last state.
 
 ### Rust connected times (measured only)
 
@@ -477,7 +485,7 @@ answer web requests.
   "per_day": 10000}`; the key is shown once. Revoke: `DELETE /v1/admin/keys/{id}`.
 - **Limits.** Per key per minute and per day; usage is saved to `api_usage` every minute.
 - **Caching.** Answers are cached 60 s and carry an `ETag`; send it in `If-None-Match` to get
-  `304 Not Modified`. Data changes once per check (every 2 hours; SCUM every 30 minutes).
+  `304 Not Modified`. Data changes once per check (every 2 hours; SCUM, ARK and Project Zomboid every 30 minutes; DayZ and Rust servers with recent players every 30 minutes through quick checks).
 - **Data.** `server_current` (each game's schema) holds every visible server as of the latest
   check with its honest player count, rebuilt after every check: the API never searches
   `player_checks` for the list. Visible = not a farm listing, fake network, excluded name,
