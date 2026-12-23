@@ -530,3 +530,14 @@ CREATE INDEX IF NOT EXISTS quick_checks_time_idx ON quick_checks (checked_at);
 -- 7 Days to Die: world settings from the Steam list entry, refreshed every regular check (sdtd_list.py).
 ALTER TABLE servers        ADD COLUMN IF NOT EXISTS list_info JSONB;
 ALTER TABLE server_current ADD COLUMN IF NOT EXISTS list_info JSONB;
+
+-- Servers hidden by name (EXCLUDE_NAME_SCRIPTS): how many are genuine, totals per check (name_counts.py).
+CREATE TABLE IF NOT EXISTS hidden_name_counts (
+    checked_at      TIMESTAMPTZ PRIMARY KEY,
+    hidden          INTEGER NOT NULL,
+    with_players    INTEGER NOT NULL,
+    listed_players  INTEGER NOT NULL,
+    genuine         INTEGER NOT NULL,
+    genuine_players INTEGER NOT NULL,
+    genuine_10plus  INTEGER NOT NULL
+);

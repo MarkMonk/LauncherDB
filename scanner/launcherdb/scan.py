@@ -14,7 +14,7 @@ import httpx
 from . import (a2s, analysis, config, db, dayz_rules, dayz_tags, dzsa, farms, flat_counts, hosting, ip_farms, left_out, list_guard, maps, names, pz,
                networks,
                playerlist, rdap, restarts, rust_tags, scum, scum_master, asa, sdtd, sdtd_list, steam, totals, current, mod_versions, busy,
-               conn_times, mod_report, mod_usage, suspect_counts)
+               conn_times, mod_report, mod_usage, name_counts, suspect_counts)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -316,7 +316,7 @@ async def _list_servers(client: httpx.AsyncClient):
     if config.EXCLUDE_NAME_SCRIPTS:
         log.info("Left out %d servers named in excluded scripts (%s)",
                  len(excluded), ", ".join(sorted(config.EXCLUDE_NAME_SCRIPTS)))
-    return listed_all, real, farm_map, [Result(s) for s in real], samples, len(excluded)
+    return listed_all, real, farm_map, [Result(s) for s in real], samples, excluded
 
 
 def _save_farms(conn, farm_map, samples: list[Result], now: dt.datetime) -> None:
@@ -386,10 +386,11 @@ async def full_scan() -> None:
     log.info("Full scan %d starting", run_id)
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
-            listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
+            listed_all, listed, farm_map, results, samples, hidden = await _list_servers(client)
             list_guard.check(conn, "full", len(listed))
             await _paced(results + samples, lambda r: _query_server(r, want_rules=True, players="all"),
                          0 if config.LIST_ONLY else config.QUERY_RATE, config.QUERY_CONCURRENCY)
+            await name_counts.count(conn, hidden, now)   # hidden by name: counted, never shown
             answered = sum(1 for r in results if r.info)
             decoded = sum(1 for r in results if r.mods_source == "a2s")
             if config.IS_DAYZ:
@@ -426,7 +427,7 @@ async def full_scan() -> None:
                 steam_total_players=total_players,
                 farm_ips=len(farm_map),
                 farm_listings=sum(f.count for f in farm_map.values()),
-                excluded_listings=n_excluded,
+                excluded_listings=len(hidden),
             )
             db.bump_steam_peak(conn, now.date(), total_players)
             removed = db.roll_up_old_checks(conn)
@@ -437,7 +438,7 @@ async def full_scan() -> None:
                       servers_answered=answered, rules_decoded=decoded, dzsa_used=dzsa_used,
                       mods_fetched=len(items), steam_listings=len(listed_all),
                       farm_ips=len(farm_map), farm_listings=sum(f.count for f in farm_map.values()),
-                      excluded_listings=n_excluded, steam_total_players=total_players)
+                      excluded_listings=len(hidden), steam_total_players=total_players)
         log.info("Full scan %d done", run_id)
         analyse(conn)
         after_check(conn, now)
@@ -466,11 +467,12 @@ async def light_check() -> None:
     log.info("Light check %d starting", run_id)
     try:
         async with httpx.AsyncClient(headers={"User-Agent": "LauncherDB scanner"}) as client:
-            listed_all, listed, farm_map, results, samples, n_excluded = await _list_servers(client)
+            listed_all, listed, farm_map, results, samples, hidden = await _list_servers(client)
             list_guard.check(conn, "light", len(listed))
             rules = "occupied" if config.IS_DAYZ and config.LIGHT_MOD_LISTS else False
             await _paced(results + samples, lambda r: _query_server(r, want_rules=rules, players="occupied"),
                          0 if config.LIST_ONLY else config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
+            await name_counts.count(conn, hidden, now)   # hidden by name: counted, never shown
             answered = sum(1 for r in results if r.info)
             if rules:   # DayZ: fresh mod lists for servers with players, every check
                 read = [r for r in results if r.mods is not None]
@@ -487,12 +489,12 @@ async def light_check() -> None:
             farm_listings = sum(f.count for f in farm_map.values())
             total_players = await steam.get_current_players(client)
             db.save_daily_stats(conn, now.date(), farm_ips=len(farm_map), farm_listings=farm_listings,
-                                excluded_listings=n_excluded)
+                                excluded_listings=len(hidden))
             db.bump_steam_peak(conn, now.date(), total_players)
         db.finish_run(conn, run_id, servers_listed=len(listed), servers_queried=len(results),
                       servers_answered=answered, steam_listings=len(listed_all),
                       farm_ips=len(farm_map), farm_listings=farm_listings,
-                      excluded_listings=n_excluded, steam_total_players=total_players)
+                      excluded_listings=len(hidden), steam_total_players=total_players)
         log.info("Light check %d done: %d listed, %d answered", run_id, len(listed), answered)
         analyse(conn)
         after_check(conn, now)

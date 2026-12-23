@@ -221,7 +221,8 @@ async def test_chinese_names_left_out_and_counted(conn, monkeypatch):
 
     await scan.light_check()
 
-    assert sorted(queried) == ["1.1.1.1", "3.3.3.3"]          # Japanese kept, Chinese never queried
+    # Japanese kept; the Chinese one is asked only to count it (it says 0 players: not genuine)
+    assert sorted(queried) == ["1.1.1.1", "2.2.2.2", "3.3.3.3"]
     with conn.cursor() as cur:
         cur.execute("SELECT host(ip), excluded FROM servers ORDER BY ip")
         assert cur.fetchall() == [("1.1.1.1", None), ("3.3.3.3", None), ("4.4.4.4", "han_name")]
@@ -2136,3 +2137,53 @@ def test_same_name_servers_with_different_counts_are_not_duplicates(conn):
     assert main[ids["b"]] is None                       # its own server
     twins = {ids["a"], ids["c"]}
     assert sum(main[i] is None for i in twins) == 1 and main[ids["d"]] in twins
+
+
+@pytest.mark.asyncio
+async def test_hidden_names_are_counted_but_never_stored(conn, monkeypatch):
+    from launcherdb import a2s, config, name_counts, steam
+    monkeypatch.setattr(config, "QUERY_RATE", 0)
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    own = {"1.1.1.1": 21, "2.2.2.2": 90, "3.3.3.3": None}      # genuine, inflated, no answer
+    hidden = [steam.ListedServer(ip, 27016, 2302, None, "生存", "enoch", "", 20, 100, "") for ip in own]
+    hidden.append(steam.ListedServer("4.4.4.4", 27016, 2302, None, "空", "enoch", "", 0, 100, ""))
+    asked = []
+
+    async def fake_info(host, port, timeout=2.5):
+        asked.append(host)
+        if own[host] is None:
+            raise a2s.A2SError("down")
+        return a2s.ServerInfo("生存", "enoch", "dayz", "DayZ", 0, own[host], 100, 0, "d", "l", False, True, "1")
+
+    async def no_list(host, port, timeout=2.5):
+        raise a2s.A2SError("no list")
+
+    monkeypatch.setattr(a2s, "query_info", fake_info)
+    monkeypatch.setattr(a2s, "query_players", no_list)
+    rep = await name_counts.count(conn, hidden, now)
+    assert "4.4.4.4" not in asked                              # empty: not asked
+    assert (rep["hidden"], rep["with_players"], rep["genuine"], rep["genuine_players"]) == (4, 3, 1, 20)
+    assert rep["last_24h"] == {"checks": 1, "avg_genuine": 1, "avg_players": 20, "peak_players": 20}
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM servers")
+        assert cur.fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_hidden_scum_names_drop_obvious_fakes(conn, monkeypatch):
+    from launcherdb import config, name_counts, steam
+    monkeypatch.setattr(config, "IS_SCUM", True)
+    monkeypatch.setattr(config, "LIST_ONLY", True)
+    monkeypatch.setattr(name_counts, "_history", {})
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+    def srv(ip, players, slots=128):
+        return steam.ListedServer(ip, 7000, 7000, None, "生存", "", "", players, slots, "")
+
+    for i in range(20):
+        rep = await name_counts.count(conn, [srv("1.1.1.1", 30 + i), srv("2.2.2.2", 125), srv("3.3.3.3", 128, 10)],
+                                      now + dt.timedelta(minutes=30 * i))
+        assert rep["genuine"] == (2 if i < 19 else 1)          # flat count spotted at 20 checks
+    assert rep["genuine_players"] == 49 and rep["confirmed"] is False
+    await name_counts.count(conn, [srv("1.1.1.1", 5)], now + dt.timedelta(hours=11))
+    assert set(name_counts._history) == {"1.1.1.1:7000"}

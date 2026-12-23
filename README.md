@@ -352,12 +352,16 @@ back, and how many of each lie above 3/6/12/24/48 hours (`conn_times.py`). No co
 
 ### Excluded servers
 
-Servers named in Chinese characters are left out: they are not queried or stored, and each check
-only counts them (`excluded_listings` in `scan_runs` and `daily_stats`). Servers stored before
+Servers named in Chinese characters are left out, because the launcher has no Chinese and its
+players are mostly in the US and Europe: they are not stored or shown, and each check only counts them (`excluded_listings` in `scan_runs` and `daily_stats`). Servers stored before
 this rule are kept but marked `servers.excluded = 'han_name'`, and are hidden from analysis and
 stats. Japanese (kana) and Korean names are kept. A Japanese name written only in kanji can't
 be told apart from Chinese, so it is left out too. The setting is `EXCLUDE_NAME_SCRIPTS` (default
 `han`; add `kana` or `hangul`, or set it empty to keep everything).
+
+`name_counts.py` counts how many of them are genuine: at each regular check it asks the ones listed
+with players, keeps totals in `hidden_name_counts` and logs `LAUNCHERDB_HIDDEN_NAMES`. SCUM's can't
+be confirmed (its list is the only source), so only obvious fakes are taken off there.
 
 ### Flat player counts (SCUM)
 
