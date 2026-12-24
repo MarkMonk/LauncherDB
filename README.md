@@ -342,7 +342,8 @@ from the first miss to the next reply. Servers that drop off Steam's list are as
 it counts. A check at which under 80% of the servers that were up answer is ignored. SCUM and ARK
 can't be asked, so theirs is "on the game's own list"; ARK rentals with a password aren't tracked.
 Tables `server_uptime` and `server_outages` (kept for good); started from the stored checks on
-24 Dec 2026, where a server missing from a check counts as a miss. Shown as `uptime` in the public
+24 Dec 2026, where only a listed server that didn't answer counts as a miss (Steam's list leaves out servers
+that are up); one unlisted for over a day is taken as gone until it is seen or answers again. Shown as `uptime` in the public
 history and logged as `LAUNCHERDB_UPTIME`. The trust score doesn't use it.
 
 ### Left out of the feed

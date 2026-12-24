@@ -34,6 +34,8 @@ HEALTHY_MIN = 50                      # servers needed to judge a check by
 MAX_GAP = dt.timedelta(hours=5)       # misses further apart than this don't add up
 ASK_UNLISTED = dt.timedelta(hours=24)  # an unlisted server that is down is still asked this long
 MIN_COVER = dt.timedelta(hours=20)    # tracked for less: no percentage yet
+BACKFILL_VERSION = "2"
+WIDE_ASK = dt.timedelta(days=14)       # the first regular check after the backfill asks this far back
 WINDOWS = (("percent1d", 1), ("percent7d", 7), ("percent30d", 30))
 
 # ARK: rentals with a password disappear from our list whenever they are empty (asa.keep)
@@ -87,6 +89,7 @@ async def after_regular(conn, results, now: dt.datetime) -> dict | None:
     """After a regular check is stored. Never fails the check."""
     from . import scan
     try:
+        wide = not config.LIST_ONLY and db.meta_get(conn, "uptime_wide_ask") != BACKFILL_VERSION
         with conn.cursor() as cur:
             if config.IS_ASA:
                 cur.execute(f"DELETE FROM server_outages o USING servers s WHERE s.id = o.server_id AND {_UNTRACKED}")
@@ -94,7 +97,7 @@ async def after_regular(conn, results, now: dt.datetime) -> dict | None:
             cur.execute(f"SELECT id FROM servers s WHERE excluded IS NOT NULL OR ({_UNTRACKED})")
             skip = {r[0] for r in cur.fetchall()}
             cur.execute("""SELECT s.id, host(s.ip), s.query_port FROM server_uptime u JOIN servers s ON s.id = u.server_id
-                           WHERE u.down_since IS NULL OR u.down_since > %s""", (now - ASK_UNLISTED,))
+                           WHERE u.down_since IS NULL OR u.down_since > %s""", (now - (WIDE_ASK if wide else ASK_UNLISTED),))
             tracked = cur.fetchall()
         conn.commit()
         seen, answered = {}, set()
@@ -110,8 +113,17 @@ async def after_regular(conn, results, now: dt.datetime) -> dict | None:
                               config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
         for sid, res in ask:
             seen[sid] = not config.LIST_ONLY and res.info is not None
-        return observe(conn, now, seen, answered, "regular",
-                       {"unlisted": len(gone), "unlisted_up": sum(seen[s] for s, _ in ask)})
+        extra = {"unlisted": len(gone), "unlisted_up": sum(seen[s] for s, _ in ask),
+                 "unlisted_players": sum(r.info.players for _, r in ask if r.info and not config.LIST_ONLY),
+                 "unlisted_with_players": sum(1 for _, r in ask if r.info and r.info.players and not config.LIST_ONLY)}
+        if wide:   # taken as gone from the stored checks, but only missing from the list: never an outage
+            wrong = [s for s, _ in ask if seen[s]]
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM server_outages WHERE ended_at IS NULL AND server_id = ANY(%s)", (wrong,))
+                extra["not_gone"] = cur.rowcount
+                cur.execute("UPDATE server_uptime SET first_miss = NULL, down_since = NULL WHERE server_id = ANY(%s)", (wrong,))
+            db.meta_set(conn, "uptime_wide_ask", BACKFILL_VERSION)
+        return observe(conn, now, seen, answered, "regular", extra)
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Uptime tracking failed")
@@ -181,15 +193,18 @@ def distribution(conn, now: dt.datetime) -> dict:
 
 # ---- start from the checks already stored
 
-def streaks(times: list[dt.datetime], ups: set[int], quick: list[dt.datetime], good: list[bool]) -> tuple | None:
+def streaks(times: list[dt.datetime], ups: set[int], quick: list[dt.datetime], good: list[bool],
+            listed: set[int] | None = None) -> tuple | None:
     """One server's history: (since, first_miss, down_since, [(start, end)]). `times`: every regular
-    check; `ups`: indexes at which it was up; `quick`: times it answered a quick check, in order."""
+    check; `ups`: indexes at which it was up; `quick`: times it answered a quick check, in order.
+    `listed`: indexes at which it was listed; the others then say nothing (Steam's list leaves out
+    servers that are up), except that one not listed for the last ASK_UNLISTED is taken as gone."""
     if not ups:
         return None
     first = min(ups)
     since, miss, down, last_t, out = times[first], None, None, None, []
     for i in range(first, len(times)):
-        if not good[i]:
+        if not good[i] or (listed is not None and i not in listed):
             continue
         t = times[i]
         if miss is not None:   # a quick reply since the last miss: it was back then
@@ -207,18 +222,23 @@ def streaks(times: list[dt.datetime], ups: set[int], quick: list[dt.datetime], g
         elif down is None:
             down = miss
         last_t = t
+    if listed is not None and not down and times[-1] - times[max(listed)] > ASK_UNLISTED:
+        miss = down = miss or times[max(listed) + 1]
     if down:
         out.append((down, None))
     return since, miss, down, out
 
 
 def backfill(conn) -> dict | None:
-    """One-off: outages from stored checks. A server missing from a past check counts as a miss: it
-    can't be asked any more."""
-    if db.meta_get(conn, "uptime_backfill"):
+    """One-off: outages from stored checks. SCUM and ARK: not on the list is a miss. The others: only
+    listed without an answer is; at the first live check 1,262 of 1,834 unlisted DayZ servers turned
+    out to be up. (Version 1 of this, live for an hour on 24 Dec, counted them as down.)"""
+    if db.meta_get(conn, "uptime_backfill") == BACKFILL_VERSION:
         return None
     t0 = time.monotonic()
     with conn.cursor() as cur:
+        cur.execute("DELETE FROM server_outages")
+        cur.execute("DELETE FROM server_uptime")
         cur.execute("SELECT DISTINCT checked_at FROM player_checks ORDER BY 1")
         times = [r[0] for r in cur.fetchall()]
         index = {t: i for i, t in enumerate(times)}
@@ -228,30 +248,31 @@ def backfill(conn) -> dict | None:
         def servers():
             with conn.cursor(name="uptime_history") as big:
                 big.itersize = 2000
-                big.execute(f"""SELECT p.server_id, array_agg(p.checked_at) FROM player_checks p
+                big.execute(f"""SELECT p.server_id, array_agg(p.checked_at),
+                                       array_agg(p.checked_at) FILTER (WHERE p.online OR coalesce(p.steam_players, 0) > 0)
+                                FROM player_checks p
                                 JOIN servers s ON s.id = p.server_id
                                 WHERE s.excluded IS NULL AND NOT ({_UNTRACKED})
-                                  AND (p.online OR coalesce(p.steam_players, 0) > 0)
                                 GROUP BY 1 HAVING bool_or(p.online)""")
-                for sid, ats in big:
-                    yield sid, {index[t] for t in ats}
+                for sid, ats, up_at in big:
+                    yield sid, {index[t] for t in up_at}, None if config.LIST_ONLY else {index[t] for t in ats}
         both, before = [0] * len(times), [0] * len(times)
-        for _sid, ups in servers():
+        for _sid, ups, listed in servers():
             for i in ups:
-                if i + 1 < len(times):
+                if i + 1 < len(times) and (listed is None or i + 1 in listed):
                     before[i + 1] += 1
                     both[i + 1] += (i + 1) in ups
         good = [n < HEALTHY_MIN or b >= HEALTHY * n for b, n in zip(both, before)]
         rows, outs = [], []
-        for sid, ups in servers():
-            since, miss, down, o = streaks(times, ups, quick.get(sid, []), good)
+        for sid, ups, listed in servers():
+            since, miss, down, o = streaks(times, ups, quick.get(sid, []), good, listed)
             rows.append((sid, since, miss, down))
             outs += [(sid, a, b) for a, b in o]
         cur.executemany("""INSERT INTO server_uptime (server_id, since, first_miss, down_since)
                            VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING""", rows)
         cur.executemany("""INSERT INTO server_outages (server_id, started_at, ended_at)
                            VALUES (%s, %s, %s) ON CONFLICT DO NOTHING""", outs)
-    db.meta_set(conn, "uptime_backfill", "1")   # commits it all
+    db.meta_set(conn, "uptime_backfill", BACKFILL_VERSION)   # commits it all
     rep = {"servers": len(rows), "checks": len(times), "ignored": [str(t)[:16] for t, g in zip(times, good) if not g][:20],
            "outages": len(outs), "down_now": sum(1 for r in rows if r[3]), "seconds": round(time.monotonic() - t0, 1)}
     log.info("Uptime history from stored checks: %s", json.dumps(rep))

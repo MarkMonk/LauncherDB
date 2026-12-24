@@ -2396,6 +2396,8 @@ def test_uptime_from_live_checks(conn, monkeypatch):
                            WHERE host(s.ip) = %s ORDER BY 1""", (ip,))
             return [tuple(x and (x - t0).total_seconds() / 3600 for x in r) for r in cur.fetchall()]
     a, b, c, d = "1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"
+    from launcherdb import db
+    db.meta_set(conn, "uptime_wide_ask", uptime.BACKFILL_VERSION)
     assert regular(0, up=(a, b, c), steam_only=(d,))["new"] == 3            # d never answered: not tracked
     alive.add(b)
     r = regular(2, up=(a,), listed_down=(c,), steam_only=(d,))              # b unlisted but answers
@@ -2472,8 +2474,7 @@ def test_uptime_history_matches_live_rule(conn):
                     state[s] = not state[s]
                 up = state[s] and not (i == 30 and s % 2)                  # check 30: half go quiet
                 ups[(i, s)] = up
-                if up or rnd.random() < 0.5:                               # listed but silent, or not listed
-                    cur.execute("INSERT INTO player_checks (server_id, checked_at, online) VALUES (%s, %s, %s)", (s, t, up))
+                cur.execute("INSERT INTO player_checks (server_id, checked_at, online) VALUES (%s, %s, %s)", (s, t, up))
     conn.commit()
     for i, t in enumerate(times):
         uptime.observe(conn, t, {s: ups[(i, s)] for s in ids}, set(ids), "quick")
@@ -2492,3 +2493,46 @@ def test_uptime_history_matches_live_rule(conn):
     conn.commit()
     r = uptime.backfill(conn)
     assert len(r["ignored"]) == 1 and everything() == live and uptime.backfill(conn) is None
+
+
+def test_uptime_unlisted_is_unknown_in_stored_checks():
+    from launcherdb.uptime import streaks
+    t = [dt.datetime(2026, 12, 10, tzinfo=dt.timezone.utc) + dt.timedelta(hours=2 * i) for i in range(30)]
+    good = [True] * 30
+    # up, unlisted for a while, back: no outage; then listed but silent twice: one
+    ups = set(range(30)) - {5, 6, 7, 20, 21}
+    assert streaks(t, ups, [], good, set(range(30)) - {5, 6, 7})[3] == [(t[20], t[22])]
+    assert len(streaks(t, ups, [], good)[3]) == 2                    # SCUM, ARK: not on the list counts
+    # not listed since: gone if over a day, else no opinion yet
+    assert streaks(t, set(range(10)), [], good, set(range(10)))[1:] == (t[10], t[10], [(t[10], None)])
+    assert streaks(t, set(range(25)), [], good, set(range(25)))[1:] == (None, None, [])
+
+
+def test_uptime_first_check_corrects_servers_only_missing_from_the_list(conn, monkeypatch):
+    import asyncio
+
+    from launcherdb import a2s, config, scan, uptime
+    monkeypatch.setattr(config, "QUERY_RATE", 0)
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       SELECT 'dayz', ('10.52.0.' || g)::inet, 1, now(), now() FROM generate_series(1, 2) g RETURNING id""")
+        up, gone = [r[0] for r in cur.fetchall()]
+        was = now - dt.timedelta(days=3)
+        for s in (up, gone):
+            cur.execute("INSERT INTO server_uptime VALUES (%s, %s, %s, %s)", (s, now - dt.timedelta(days=9), was, was))
+            cur.execute("INSERT INTO server_outages VALUES (%s, %s, NULL)", (s, was))
+    conn.commit()
+
+    async def info(ip, port, timeout=2.5):
+        if ip != "10.52.0.1":
+            raise TimeoutError
+        return a2s.ServerInfo("x", "enoch", "dayz", "DayZ", 0, 3, 60, 0, "d", "l", False, True, "1")
+    monkeypatch.setattr(a2s, "query_info", info)
+    r = asyncio.run(uptime.after_regular(conn, [], now))
+    assert (r["unlisted"], r["unlisted_up"], r["not_gone"], r["unlisted_players"]) == (2, 1, 1, 3)
+    with conn.cursor() as cur:
+        cur.execute("SELECT server_id, ended_at FROM server_outages")
+        assert cur.fetchall() == [(gone, None)]
+    r = asyncio.run(uptime.after_regular(conn, [], now + dt.timedelta(hours=2)))
+    assert r["unlisted"] == 1 and "not_gone" not in r                # only once, then a day back
