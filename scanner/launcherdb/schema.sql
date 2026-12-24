@@ -590,3 +590,19 @@ LANGUAGE sql STABLE AS $$
     FROM server_mod_lists l, unnest(l.mod_ids, l.hashes) WITH ORDINALITY AS m(mod_id, hash, o)
     WHERE d BETWEEN l.from_date AND l.to_date
 $$;
+
+-- Uptime (uptime.py): a row per server that has answered us, and one per outage (two misses in a
+-- row, until the next reply). Kept for good.
+CREATE TABLE IF NOT EXISTS server_uptime (
+    server_id  BIGINT      PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+    since      TIMESTAMPTZ NOT NULL,   -- tracked from
+    first_miss TIMESTAMPTZ,            -- set while it isn't answering
+    down_since TIMESTAMPTZ             -- set from the second miss
+);
+CREATE TABLE IF NOT EXISTS server_outages (
+    server_id  BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at   TIMESTAMPTZ,            -- NULL: still down
+    PRIMARY KEY (server_id, started_at)
+);
+CREATE INDEX IF NOT EXISTS server_outages_end_idx ON server_outages (ended_at);

@@ -13,7 +13,7 @@ Results go to their own table, quick_checks (honest player count only, kept KEEP
 update players, queue and last-populated in server_current, so the feed and the public history
 charts get them. player_checks, totals, trust, restarts and every report still see regular checks
 only: they take one check as "all servers at that moment", which a quick check is not. A server
-that doesn't answer is left as it was (one lost reply isn't "offline").
+that doesn't answer is left as it was (one lost reply isn't "offline"); uptime.py notes the miss.
 
 Honest count: Steam's figure is the one from the last regular check, so
   - a server whose player list backs its count is taken at its word;
@@ -27,7 +27,7 @@ import datetime as dt
 import logging
 import time
 
-from . import config, db, gamehub, scan, steam
+from . import config, db, gamehub, scan, steam, uptime
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +95,7 @@ async def check(conn, now: dt.datetime | None = None, busy: bool = False) -> dic
         cur.execute("SELECT count(*), pg_total_relation_size('quick_checks') / 1048576 FROM quick_checks")
         stored, mb = cur.fetchone()
     conn.commit()
+    uptime.after_quick(conn, [(sid, res, own) for sid, res, _st, own, _v in items], now, "busy" if busy else "quick")
     rep = {"kind": "busy" if busy else "quick", "asked": len(items), "answered": len(out), "with_players": sum(1 for _s, n, *_ in out if n > 0),
            "players": sum(n for _s, n, *_ in out), "seconds": round(time.monotonic() - t0),
            "rows_stored": stored, "mb": int(mb)}

@@ -335,6 +335,16 @@ trust, restarts, reports and daily averages still use regular checks only. Each 
 at the last check only. DayZ pauses while its regular check runs (about 15 minutes every two hours).
 Public history: every check for `days=1`, one point per half hour for 7 and 14.
 
+### Uptime
+
+`uptime.py` keeps outages from every check, quick ones included: two misses in a row make an outage,
+from the first miss to the next reply. Servers that drop off Steam's list are asked directly before
+it counts. A check at which under 80% of the servers that were up answer is ignored. SCUM and ARK
+can't be asked, so theirs is "on the game's own list"; ARK rentals with a password aren't tracked.
+Tables `server_uptime` and `server_outages` (kept for good); started from the stored checks on
+24 Dec 2026, where a server missing from a check counts as a miss. Shown as `uptime` in the public
+history and logged as `LAUNCHERDB_UPTIME`. The trust score doesn't use it.
+
 ### Left out of the feed
 
 After every regular check `left_out.py` logs `LAUNCHERDB_LEFT_OUT`: servers Steam lists with players
@@ -545,7 +555,7 @@ answer web requests.
 | `GET /v1/servers?game=asa` | No key. ARK: Survival Ascended launcher feed: official servers and Nitrado-hosted community servers above the trust filter (empty password-protected rentals left out): address, map, build, official, PvE, password, BattlEye, platforms, cluster ID, in-game day, CurseForge mod IDs, Discord. ARK servers can't be queried by address, so the feed carries everything; servers at other hosts aren't covered. Same cache and ETag. |
 | `GET /v1/servers?game=rust` | No key. Rust launcher feed: address, query port, map, queue, official, password, trust, restarts, Discord, and a `rust` object with GameHub's `RustServerInfo` fields (last wipe, wipe cycle, team limit, gather rate from the name, modes, region). Same cache and ETag. |
 | `GET /v1/servers?game=7dtd` | No key. 7 Days to Die launcher feed: address, query port, world, password, difficulty, PvP mode, language, EAC, crossplay, modded (null when the server never sent its settings), `sevenDays` (GameHub's `SevenDaysServerInfo`: world day and hour, killing mode, blood moon, XP, loot, day length, world size, land claims, zombies, EAC, password; from the Steam list at every check, left out when it can't be read), trust, Discord. Same cache and ETag. |
-| `GET /v1/servers/{id}/history?game=dayz&days=7` | No key. Player chart for one server in a launcher feed (`game`: dayz, rust, 7dtd, scum, pz, asa; `days`: 1, 7 or 14). `points`: every check (`t` in ms, `players`, `maxPlayers`, `online: false` when it didn't answer); `daily`: average and peak per UTC day for up to 30 days; `peak24h`. Counts are the feed's corrected ones, from our own checks only (no BattleMetrics data). Cached 10 minutes with ETag; 60 requests a minute per visitor. |
+| `GET /v1/servers/{id}/history?game=dayz&days=7` | No key. Player chart for one server in a launcher feed (`game`: dayz, rust, 7dtd, scum, pz, asa; `days`: 1, 7 or 14). `points`: every check (`t` in ms, `players`, `maxPlayers`, `online: false` when it didn't answer); `daily`: average and peak per UTC day for up to 30 days; `peak24h`; `uptime`: percentage over 1, 7 and 30 days, days covered, last outage. Counts are the feed's corrected ones, from our own checks only (no BattleMetrics data). Cached 10 minutes with ETag; 60 requests a minute per visitor. |
 | `POST /v1/servers/mods` | No key. Mod lists reported by the launcher, kept as sent (≤ 256 KB, 20 a minute per sender, no IP stored, deleted after 30 days) until the format is settled; not used yet. Answers 202. |
 | `GET /v1/games` | Games with servers and players now. |
 | `GET /v1/{game}/servers` | Servers. Filters: `search`, `map`, `country`, `official`, `modded`, `perspective`, `tag`, `online`, `min_players`, `min_trust`; `sort` = players / name / trust / wipe / new / queue; `limit` (≤ 1000), `offset`. |

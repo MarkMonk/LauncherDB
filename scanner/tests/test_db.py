@@ -2364,3 +2364,131 @@ def test_quick_and_busy_checks_never_block_a_regular_one():
         gaps = [b - a for a, b in zip(every, every[1:])]
         assert max(gaps) <= (50 if game == "dayz" else 20), (game, max(gaps))
         assert sum(g == 10 for g in gaps) / len(gaps) > 0.8, game
+
+
+def test_uptime_from_live_checks(conn, monkeypatch):
+    import asyncio
+
+    from launcherdb import a2s, config, scan, uptime
+    monkeypatch.setattr(config, "QUERY_RATE", 0)
+    t0 = dt.datetime.now(dt.timezone.utc).replace(microsecond=0) - dt.timedelta(days=2)
+    alive = set()
+
+    async def info(ip, port, timeout=2.5):
+        if ip not in alive:
+            raise TimeoutError
+        return a2s.ServerInfo("x", "enoch", "dayz", "DayZ", 0, 0, 60, 0, "d", "l", False, True, "1")
+    monkeypatch.setattr(a2s, "query_info", info)
+
+    def regular(hours, up=(), listed_down=(), steam_only=()):
+        res = [_answered(ip, name="Server " + ip) for ip in up]
+        for ip in (*listed_down, *steam_only):
+            r = _answered(ip, name="Server " + ip, players=7 if ip in steam_only else 0)
+            r.info = None
+            res.append(r)
+        at = t0 + dt.timedelta(hours=hours)
+        scan._write_results(conn, res, at, with_mods=False)
+        return asyncio.run(uptime.after_regular(conn, res, at))
+
+    def outages(ip):
+        with conn.cursor() as cur:
+            cur.execute("""SELECT started_at, ended_at FROM server_outages o JOIN servers s ON s.id = o.server_id
+                           WHERE host(s.ip) = %s ORDER BY 1""", (ip,))
+            return [tuple(x and (x - t0).total_seconds() / 3600 for x in r) for r in cur.fetchall()]
+    a, b, c, d = "1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"
+    assert regular(0, up=(a, b, c), steam_only=(d,))["new"] == 3            # d never answered: not tracked
+    alive.add(b)
+    r = regular(2, up=(a,), listed_down=(c,), steam_only=(d,))              # b unlisted but answers
+    assert (r["unlisted"], r["unlisted_up"], r["missed_once"], r["went_down"]) == (1, 1, 1, 0)
+    assert regular(4, up=(a, c))["went_down"] == 0 and outages(c) == []     # one miss isn't an outage
+    alive.clear()
+    regular(6, up=(a,), listed_down=(c,))                                   # b now gone for real
+    r = regular(8, up=(a,), steam_only=(c,))                                # Steam shows players on c: up
+    assert r["went_down"] == 1 and outages(b) == [(6, None)] and outages(c) == []
+    regular(10, up=(a, b))
+    assert outages(b) == [(6, 10)]
+    # quick checks: two misses there count as well
+    with conn.cursor() as cur:
+        cur.execute("SELECT id FROM servers WHERE host(ip) = %s", (a,))
+        aid = cur.fetchone()[0]
+    down = _answered(a)
+    down.info = None
+    for m in (10, 20):
+        uptime.after_quick(conn, [(aid, down, 5)], t0 + dt.timedelta(hours=10, minutes=m), "busy")
+    uptime.after_quick(conn, [(aid, _answered(a), 5)], t0 + dt.timedelta(hours=11), "busy")
+    assert [round(x, 2) for x in outages(a)[0]] == [10.17, 11]
+    uptime.after_quick(conn, [(aid, down, None)], t0 + dt.timedelta(hours=11.2), "busy")   # doesn't answer us anyway
+    uptime.after_quick(conn, [(aid, down, None)], t0 + dt.timedelta(hours=11.4), "busy")
+    assert len(outages(a)) == 1
+
+
+def test_uptime_ignores_a_check_where_most_go_quiet(conn):
+    from launcherdb import uptime
+    t = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       SELECT 'dayz', ('10.50.0.' || g)::inet, 1, now(), now() FROM generate_series(1, 100) g RETURNING id""")
+        ids = [r[0] for r in cur.fetchall()]
+    h = dt.timedelta(hours=1)
+    uptime.observe(conn, t, dict.fromkeys(ids, True), set(ids), "quick")
+    for n in (1, 2):
+        assert uptime.observe(conn, t + n * h, {s: i < 60 for i, s in enumerate(ids)}, set(ids), "quick")["ignored"]
+    r = uptime.observe(conn, t + 3 * h, {s: i < 95 for i, s in enumerate(ids)}, set(ids), "quick")
+    assert (r["missed_once"], r["went_down"]) == (5, 0)
+    assert uptime.observe(conn, t + 4 * h, {s: i < 95 for i, s in enumerate(ids)}, set(ids), "quick")["went_down"] == 5
+
+
+def test_uptime_figures():
+    from launcherdb.uptime import summary
+    now = dt.datetime(2026, 12, 24, 12, tzinfo=dt.timezone.utc)
+    h = dt.timedelta(hours=1)
+    s = summary(now - 48 * h, [(now - 30 * h, now - 23 * h), (now - 6 * h, None)], now, "list")
+    assert (s["percent1d"], s["percent7d"], s["percent30d"]) == (70.83, 72.92, 72.92)
+    assert s["daysCovered"] == 2 and s["lastOutage"]["to"] is None and s["lastOutage"]["minutes"] == 360
+    assert summary(now - 5 * h, [], now)["percent7d"] is None              # too early to say
+    assert summary(now - 90 * 24 * h, [], now) | {"basis": 0} == {
+        "percent1d": 100, "percent7d": 100, "percent30d": 100, "daysCovered": 30, "outages30d": 0,
+        "lastOutage": None, "basis": 0}
+
+
+def test_uptime_history_matches_live_rule(conn):
+    """The start from stored checks gives the same outages as living through them."""
+    import random
+
+    from launcherdb import uptime
+    rnd = random.Random(7)
+    t0 = dt.datetime(2026, 12, 10, tzinfo=dt.timezone.utc)
+    times = [t0 + dt.timedelta(hours=2 * i) for i in range(60)]
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM player_checks")
+        cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                       SELECT 'dayz', ('10.51.0.' || g)::inet, 1, now(), now() FROM generate_series(1, 120) g RETURNING id""")
+        ids = [r[0] for r in cur.fetchall()]
+        ups = {}
+        state = dict.fromkeys(ids, True)
+        for i, t in enumerate(times):
+            for s in ids:
+                if i and rnd.random() < (0.04 if state[s] else 0.4):
+                    state[s] = not state[s]
+                up = state[s] and not (i == 30 and s % 2)                  # check 30: half go quiet
+                ups[(i, s)] = up
+                if up or rnd.random() < 0.5:                               # listed but silent, or not listed
+                    cur.execute("INSERT INTO player_checks (server_id, checked_at, online) VALUES (%s, %s, %s)", (s, t, up))
+    conn.commit()
+    for i, t in enumerate(times):
+        uptime.observe(conn, t, {s: ups[(i, s)] for s in ids}, set(ids), "quick")
+
+    def everything():
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM server_uptime ORDER BY 1")
+            a = cur.fetchall()
+            cur.execute("SELECT * FROM server_outages ORDER BY 1, 2")
+            return a, cur.fetchall()
+    live = everything()
+    assert len(live[1]) > 50
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM server_uptime")
+        cur.execute("DELETE FROM server_outages")
+    conn.commit()
+    r = uptime.backfill(conn)
+    assert len(r["ignored"]) == 1 and everything() == live and uptime.backfill(conn) is None

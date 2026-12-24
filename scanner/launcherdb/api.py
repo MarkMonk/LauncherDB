@@ -45,7 +45,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import busy, config, gamehub, mod_report, mod_usage, mod_versions, restarts, suspect_counts
+from . import busy, config, gamehub, mod_report, mod_usage, mod_versions, restarts, suspect_counts, uptime
 
 log = logging.getLogger(__name__)
 
@@ -500,6 +500,18 @@ _HISTORY_COUNT = """coalesce(CASE WHEN list_verdict = 'confirmed' THEN a2s_playe
     ELSE LEAST(coalesce(a2s_players, steam_players), coalesce(steam_players, a2s_players)) END, 0)"""
 
 
+def _uptime_doc(g: str, server_id: int, now: dt.datetime) -> dict | None:
+    """None for servers that aren't tracked: ones that never answer us, ARK rentals with a password."""
+    if not _one(g, "SELECT 1 AS ok WHERE to_regclass('server_outages') IS NOT NULL"):
+        return None   # first start after an update: the scanner creates the tables
+    row = _one(g, "SELECT since FROM server_uptime WHERE server_id = %s", (server_id,))
+    if not row:
+        return None
+    outages = _rows(g, "SELECT started_at, ended_at FROM server_outages WHERE server_id = %s", (server_id,))
+    return uptime.summary(row["since"], [(o["started_at"], o["ended_at"]) for o in outages], now,
+                          "list" if g in ("scum", "asa") else "answers")
+
+
 def _history_doc(g: str, server_id: int, days: int, now: dt.datetime) -> dict:
     seen = _one(g, """SELECT 1 AS ok FROM server_current
                       WHERE server_id = %s AND (trust_score IS NULL OR trust_score >= %s)""",
@@ -542,6 +554,7 @@ def _history_doc(g: str, server_id: int, days: int, now: dt.datetime) -> dict:
         "points": [{"t": r["t"], "players": r["players"], "maxPlayers": r["max_players"],
                     **({} if r["online"] else {"online": False})} for r in points],
         "daily": daily, "peak24h": max(last_day) if last_day else None,
+        "uptime": _uptime_doc(g, server_id, now),
     }
 
 
@@ -555,6 +568,11 @@ def launcher_server_history(request: Request, server_id: int, game: str = "dayz"
     - `days`: 1, 7 or 14: how far `points` go back (1: every check, about every 10 minutes
       on busy DayZ, Rust and 7 Days to Die servers; 7 and 14: one per half hour). `daily` always covers up to
       30 days (UTC), as far as our own checks go.
+
+    `uptime` (null if we can't tell): `percent1d`, `percent7d`, `percent30d` (null for the first 20
+    hours), `daysCovered` (up to 30: how much of the 30 days we have), `outages30d`, `lastOutage`
+    (`from`, `to` or null while down, `minutes`) and `basis`: `answers` = it answered our checks,
+    `list` = it was on the game's own server list (SCUM, ARK). Down means two missed checks in a row.
 
     Counts are the feed's: inflated ones are already corrected. A point has `online: false` when
     the server didn't answer that check."""

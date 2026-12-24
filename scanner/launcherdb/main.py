@@ -122,7 +122,7 @@ def _full_scan_done_today() -> bool:
 
 def _history_catch_up(conn) -> None:
     """Fill history tables from data already stored (idempotent, safe to run every start)."""
-    from . import moves, names, restarts, totals
+    from . import moves, names, restarts, totals, uptime
     now = dt.datetime.now(dt.timezone.utc)
     try:
         daily, updates = db.seed_mod_history(conn)
@@ -140,6 +140,7 @@ def _history_catch_up(conn) -> None:
         current.refresh(conn)
         scan.log_left_out(conn)
         moves.run(conn, now)
+        uptime.backfill(conn)
         restarts.run(conn, now, lookback_hours=24 * restarts.WINDOW_DAYS)
         log.info("History catch-up: %d mod-day rows, %d mod updates, %d names parsed, "
                  "totals for %d earlier checks", daily, updates, n, filled)

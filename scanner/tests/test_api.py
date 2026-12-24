@@ -450,7 +450,7 @@ def test_public_server_history(client):
     r = client.get(url)                                       # no key needed, 7 days by default
     assert r.status_code == 200 and r.headers["cache-control"].startswith("public, max-age=600")
     doc = r.json()
-    assert set(doc) == {"id", "game", "points", "daily", "peak24h", "generatedAt"} and doc["id"] == ids["Busy"]
+    assert set(doc) == {"id", "game", "points", "daily", "peak24h", "uptime", "generatedAt"} and doc["id"] == ids["Busy"]
     assert [p["players"] for p in doc["points"]] == [58, 0, 5, 42]      # faked 120 counted as Steam's 5
     assert [p.get("online") for p in doc["points"]] == [None, False, None, None]
     assert doc["points"][-1] == {"t": int((now - dt.timedelta(hours=1)).timestamp() * 1000), "players": 42,
@@ -477,6 +477,20 @@ def test_public_server_history(client):
     with psycopg.connect(URL) as c, c.cursor() as cur:
         cur.execute("DELETE FROM quick_checks WHERE players IN (50, 51, 52)")
     api._history.clear()
+    assert doc["uptime"] is None                              # not tracked yet
+    with psycopg.connect(URL) as c, c.cursor() as cur:
+        cur.execute("INSERT INTO server_uptime (server_id, since) VALUES (%s, %s)", (ids["Busy"], now - dt.timedelta(days=10)))
+        cur.execute("INSERT INTO server_outages VALUES (%s, %s, %s)",
+                    (ids["Busy"], now - dt.timedelta(days=3), now - dt.timedelta(days=2)))
+    api._history.clear()
+    up = client.get(url).json()["uptime"]
+    assert (up["percent1d"], up["daysCovered"], up["outages30d"], up["basis"]) == (100, 10, 1, "answers")
+    assert abs(up["percent7d"] - 85.71) < 0.02 and abs(up["percent30d"] - 90) < 0.02
+    assert up["lastOutage"]["minutes"] == 1440
+    with psycopg.connect(URL) as c, c.cursor() as cur:
+        cur.execute("DELETE FROM server_uptime"); cur.execute("DELETE FROM server_outages")
+    api._history.clear()
+    r = client.get(url)
     etag = r.headers["etag"]
     api._history.clear()                                      # rebuilt later: same data, same ETag
     assert client.get(url, headers={"If-None-Match": "W/" + etag}).status_code == 304

@@ -11,10 +11,11 @@ from dataclasses import dataclass
 
 import httpx
 
-from . import (a2s, analysis, changes, config, db, dayz_rules, dayz_tags, dzsa, farms, flat_counts, hosting, ip_farms, left_out, list_guard, maps, names, pz,
-               networks,
-               playerlist, rdap, restarts, rust_tags, scum, scum_master, asa, sdtd, sdtd_list, steam, totals, current, mod_versions, busy,
-               conn_times, mod_report, mod_usage, moves, name_counts, suspect_counts)
+from . import (a2s, analysis, changes, config, db, dayz_rules, dayz_tags, dzsa, farms, flat_counts,
+               hosting, ip_farms, left_out, list_guard, maps, names, pz, networks, playerlist, rdap,
+               restarts, rust_tags, scum, scum_master, asa, sdtd, sdtd_list, steam, totals, current,
+               mod_versions, busy, conn_times, mod_report, mod_usage, moves, name_counts,
+               suspect_counts, uptime)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -407,6 +408,7 @@ async def full_scan() -> None:
             dzsa_used = await _dzsa_pass(client, results)
             _write_results(conn, results, now, with_mods=config.IS_DAYZ)
             changes.record(conn, results, now)
+            await uptime.after_regular(conn, results, now)
             _save_farms(conn, farm_map, samples, now)
             await _hosting(conn, client, results, farm_map)
 
@@ -488,6 +490,7 @@ async def light_check() -> None:
                          sum(1 for r in results if r.mods is not None) - len(read))
             _write_results(conn, results, now, with_mods=bool(rules))
             changes.record(conn, results, now)
+            await uptime.after_regular(conn, results, now)
             if rules:
                 await _refresh_busy_mods(conn, client)
             _save_farms(conn, farm_map, samples, now)
