@@ -2660,6 +2660,15 @@ def test_host_turnover(conn, monkeypatch):
         cur.execute("SELECT name FROM server_tenants WHERE server_id = %s", (ids["resold"],))
         assert cur.fetchone()[0] == "Kittens Paradise"
     assert hosts.run_and_log(conn, now + dt.timedelta(hours=2)) == rep     # once a day
+    from launcherdb import config                                          # ARK: rentals with a password
+    with conn.cursor() as cur:
+        cur.execute("UPDATE server_snapshots SET password = true WHERE server_id = ANY(%s) AND date = '2026-12-16'",
+                    ([ids["new"], ids["gone"]],))
+        for asa in (True, False):
+            monkeypatch.setattr(config, "IS_ASA", asa)
+            hosts.count(conn, today)
+            cur.execute("SELECT sum(new), sum(gone) FROM host_daily WHERE host = 'HostA' AND date >= '2026-12-15'")
+            assert cur.fetchone() == ((0, 1) if asa else (1, 2))
     monkeypatch.setattr(hosts, "VERSION", "x")                             # a new rule starts again: same result
     again = hosts.run_and_log(conn, now)
     assert again["total"] == rep["total"] and again["hosts"] == rep["hosts"]

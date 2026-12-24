@@ -38,7 +38,7 @@ from .mod_report import STOPWORDS
 
 log = logging.getLogger(__name__)
 
-VERSION = "2"               # a new version works everything out again from the daily history
+VERSION = "3"               # a new version works everything out again from the daily history
 MIN_EVIDENCE = 2
 GONE_SEEN, GONE_FINAL = 3, 14
 RECOUNT = 20
@@ -165,7 +165,7 @@ WITH s AS (
            coalesce(i.provider, %(other)s) AS host, coalesce(i.provider_kind, 'other') AS kind,
            -- ARK rentals with a password are only on our list while they have players (asa.keep)
            %(asa)s AND s.is_official IS NOT TRUE AND EXISTS (
-               SELECT 1 FROM server_state st WHERE st.server_id = s.id AND st.state->>'password' = 'true') AS comes_and_goes
+               SELECT 1 FROM server_snapshots p WHERE p.server_id = s.id AND p.password) AS comes_and_goes
     FROM servers s LEFT JOIN ip_info i ON i.ip = s.ip
     WHERE s.excluded IS NULL AND s.main_server_id IS NULL AND s.override IS DISTINCT FROM 'fake'
       AND coalesce(s.trust_score, 100) >= 50
