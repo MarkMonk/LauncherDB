@@ -317,7 +317,8 @@ def _checks(conn, now: dt.datetime, latest: dt.datetime, started: dt.datetime, e
             FROM servers s CROSS JOIN LATERAL unnest(s.mods_outdated) AS u(mod_id)
             JOIN mod_current c ON c.mod_id = u.mod_id
             WHERE c.current_since < %s - interval '48 hours'
-            """, (now,))
+              AND s.excluded IS NULL AND s.last_seen > %s - interval '2 days'   -- not ones long gone
+            """, (now, now))
         srv, mods = cur.fetchone()
         out["flagged_over_2_days"] = {"servers": srv, "mods": mods}
     return out

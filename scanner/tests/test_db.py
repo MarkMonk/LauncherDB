@@ -2536,3 +2536,45 @@ def test_uptime_first_check_corrects_servers_only_missing_from_the_list(conn, mo
         assert cur.fetchall() == [(gone, None)]
     r = asyncio.run(uptime.after_regular(conn, [], now + dt.timedelta(hours=2)))
     assert r["unlisted"] == 1 and "not_gone" not in r                # only once, then a day back
+
+
+def test_weekly_mod_figures(conn, caplog):
+    import json as _json
+    import logging
+
+    from launcherdb import mod_weekly
+    from launcherdb.db import _store_list
+    now = dt.datetime(2026, 12, 24, 18, 0, tzinfo=dt.timezone.utc)
+    last, first = dt.date(2026, 12, 23), dt.date(2026, 12, 16)
+    with conn.cursor() as cur:
+        for m, title, status, created in ((1, "CF", "public", None), (2, "Winter", "public", None),
+                                          (3, "Fading", "public", None), (4, "Fresh", "public", now - dt.timedelta(days=5)),
+                                          (5, "Gone", "removed", None)):
+            cur.execute("INSERT INTO mods (workshop_id, title, status, created_at) VALUES (%s, %s, %s, %s)",
+                        (m, title, status, created))
+        for i in range(61):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, trust_score, mods_outdated)
+                           VALUES ('dayz', %s, 1, now(), %s, %s, %s) RETURNING id""",
+                        (f"10.60.0.{i + 1}", now, 10 if i == 60 else 90, [1] if i in (3, 60) else None))
+            sid = cur.fetchone()[0]                            # the last one isn't trusted: not counted
+            _store_list(cur, sid, first, [1, 3] if i < 40 else [1], None, "a2s")
+            if i < 50 or i == 60:
+                _store_list(cur, sid, last, [1, 2] if i < 35 else [1, 4, 5] if i < 38 else [1], None, "a2s")
+            for d, n in ((first, 2), (last, 10 if i < 35 else 0)):
+                cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                               VALUES (%s, %s, %s, %s, true)""", (sid, dt.datetime.combine(d, dt.time(12), dt.timezone.utc), n, n))
+    conn.commit()
+    with caplog.at_level(logging.INFO):
+        mod_weekly.run_and_log(conn, now)
+        mod_weekly.run_and_log(conn, now + dt.timedelta(hours=2))    # same day: logged again, not redone
+    lines = [r.getMessage() for r in caplog.records if "LAUNCHERDB_MODWEEKLY" in r.getMessage()]
+    assert len(lines) == 2 and lines[0] == lines[1] and len(lines[0]) < 15000
+    r = _json.loads(lines[0].split("MODWEEKLY ")[1])
+    assert (r["now"]["servers"], r["before"]["servers"], r["read_both_days"]) == (50, 60, 50)
+    assert (r["now"]["players"], r["before"]["players"]) == (350, 120)
+    assert r["most_used"][0] == [1, "CF", 50, 60, 350, 120]
+    assert [x[1] for x in r["gaining"]] == ["Winter"] and r["gaining"][0][6:] == [35, 0]     # CF: 100% both days
+    assert [x[1] for x in r["losing"]] == ["Fading"] and r["losing"][0][6:] == [0, 40]
+    assert r["players_up"][0][1] in ("CF", "Winter") and r["players_down"][0][1] == "Fading"
+    assert [x[:3] for x in r["new_mods"]] == [[4, "Fresh", 3]]
+    assert r["outdated"]["servers"] == 1 and (r["removed"]["mods"], r["removed"]["servers"]) == (1, 3)

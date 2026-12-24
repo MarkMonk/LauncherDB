@@ -235,6 +235,11 @@ the day (UTC, 12 values; median of our own checks over 14 days, slots with under
 `servers.typical_players`. In the launcher feed as `typicalPlayers` + `busiestHourUtc`, in server
 detail as `typical_players_utc`. With the restart schedule the feed also gives `nextRestartAt`.
 
+**Weekly mod figures (`mod_weekly.py`, DayZ).** What the public weekly mod report is written from:
+most used mods, risers and fallers against 7 days before (by servers and by average players), new,
+out-of-date and removed mods. Worked out daily, logged after every regular check as
+`LAUNCHERDB_MODWEEKLY`.
+
 **Daily mod report (`mod_report.py`, DayZ).** Once a day after a check: Workshop keep rates
 (current / lifetime subscribers) by upkeep, framework and tag; best and worst kept mods; popular
 mods with no update for 2 years; removed mods still on servers; fastest-growing mods; mods most
@@ -394,7 +399,8 @@ peak in 48 hours. Real servers drop at night (the steadiest real one went down t
 
 `server_mod_lists` keeps one row per server for as long as its mod list stays the same (from_date to
 to_date); `server_mods_on(day)` gives the lists of one day, a row per mod. It replaced `server_mods`
-(a row per mod per day) on 23 Dec 2026; that table is no longer written and can be dropped.
+(a row per mod per day) on 23 Dec 2026. That table is no longer written; Mark wants it kept (24 Dec 2026),
+so don't drop it.
 
 ### Change history
 
