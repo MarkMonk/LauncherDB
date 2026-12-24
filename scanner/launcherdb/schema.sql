@@ -606,3 +606,41 @@ CREATE TABLE IF NOT EXISTS server_outages (
     PRIMARY KEY (server_id, started_at)
 );
 CREATE INDEX IF NOT EXISTS server_outages_end_idx ON server_outages (ended_at);
+
+-- Server turnover per hosting company (hosts.py). Owner only.
+CREATE TABLE IF NOT EXISTS server_tenants (      -- who has each address now
+    server_id   BIGINT  PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+    since       DATE    NOT NULL,
+    last_day    DATE    NOT NULL,
+    name        TEXT    NOT NULL,
+    map         TEXT,
+    slots       INTEGER,
+    perspective TEXT,
+    mods        BIGINT[],                        -- NULL: not read
+    reset       BOOLEAN NOT NULL DEFAULT false   -- a host's default name is showing now
+);
+CREATE TABLE IF NOT EXISTS server_handovers (
+    server_id BIGINT  NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    date      DATE    NOT NULL,
+    kind      TEXT    NOT NULL,                  -- resold / renamed (too little else changed)
+    old_name  TEXT    NOT NULL,
+    new_name  TEXT    NOT NULL,
+    evidence  TEXT[]  NOT NULL,
+    gap_days  INTEGER NOT NULL,                  -- days since the old tenant was last seen
+    PRIMARY KEY (server_id, date)
+);
+CREATE TABLE IF NOT EXISTS host_daily (
+    date         DATE    NOT NULL,
+    host         TEXT    NOT NULL,
+    kind         TEXT    NOT NULL,               -- game_host / datacentre / other
+    servers      INTEGER NOT NULL,
+    with_players INTEGER NOT NULL,
+    new          INTEGER NOT NULL,
+    gone         INTEGER,                        -- NULL: too early to say
+    resold       INTEGER NOT NULL,
+    renamed      INTEGER NOT NULL,
+    moved_in     INTEGER NOT NULL,
+    moved_out    INTEGER NOT NULL,
+    moved_within INTEGER NOT NULL,
+    PRIMARY KEY (date, host)
+);

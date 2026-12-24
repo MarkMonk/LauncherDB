@@ -1102,6 +1102,20 @@ def mod_usage_latest(request: Request, game: str, key: Key = Depends(require_own
     return answer(request, build)
 
 
+@app.get("/v1/{game}/admin/hosts", tags=["owner"])
+def host_turnover(request: Request, game: str, days: int = Query(30, ge=1, le=365), key: Key = Depends(require_owner)):
+    """Server turnover per hosting company (hosts.py): the latest weekly summary and daily counts of
+    new, gone, resold, renamed and moved servers. Estimates from what we see, not the hosts' figures."""
+    g = _game(game)
+
+    def build():
+        rep = _one(g, "SELECT value FROM meta WHERE key = 'hosts_report'")
+        return {"game": g, "summary": json.loads(rep["value"]) if rep else None, "attribution": ATTRIBUTION,
+                "daily": _rows(g, "SELECT * FROM host_daily WHERE date > current_date - %s::int ORDER BY date DESC, servers DESC",
+                               (days,))}
+    return answer(request, build)
+
+
 @app.get("/v1/dayz/admin/mod-hashes", tags=["owner"])
 def mod_hashes(request: Request, key: Key = Depends(require_owner)):
     """Does the hash servers report for a mod change when the mod updates? See mod_versions.py."""

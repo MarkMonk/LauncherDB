@@ -2578,3 +2578,85 @@ def test_weekly_mod_figures(conn, caplog):
     assert r["players_up"][0][1] in ("CF", "Winter") and r["players_down"][0][1] == "Fading"
     assert [x[:3] for x in r["new_mods"]] == [[4, "Fresh", 3]]
     assert r["outdated"]["servers"] == 1 and (r["removed"]["mods"], r["removed"]["servers"]) == (1, 3)
+
+
+def test_host_words_and_evidence():
+    from launcherdb import hosts
+    assert hosts.words("Nitrado.net DayZ Server 1234") == frozenset() == hosts.words("My Test Server | EU")
+    assert "rearmed" in hosts.words("Rearmed EU4 | Solo Duo") and "сталкер" in hosts.words("[RU] Сталкер PvE")
+    old = {"map": "Chernarus", "slots": 60, "perspective": "3PP", "mods": [1, 2, 3]}
+    assert hosts.evidence(old, old | {"mods": None}, 1, False, False) == []
+    assert hosts.evidence(old, old | {"map": "Livonia", "mods": [7, 8, 9]}, 5, True, True) == [
+        "map", "mods", "settings", "gap", "default_name"]
+
+
+def test_host_turnover(conn):
+    from launcherdb import hosts
+    from launcherdb.db import _store_list
+    today = dt.date(2026, 12, 24)
+    now = dt.datetime.combine(today, dt.time(1), dt.timezone.utc)
+    start = dt.date(2026, 12, 8)
+    span = [start + dt.timedelta(days=i) for i in range(16)]            # 8 to 23 December
+    ids = {}
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO mods (workshop_id) SELECT generate_series(1, 9)")
+
+        def server(key, ip, host, days, name, map_="enoch", slots=60, mods=(1, 2, 3)):
+            """name, map, slots and mods can be functions of the day"""
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, trust_score)
+                           VALUES ('dayz', %s, 1, %s, %s, 90) RETURNING id""",
+                        (ip, dt.datetime.combine(days[0], dt.time(9), dt.timezone.utc),
+                         dt.datetime.combine(days[-1], dt.time(9), dt.timezone.utc)))
+            sid = ids[key] = cur.fetchone()[0]
+            cur.execute("""INSERT INTO ip_info (ip, provider, provider_kind) VALUES (%s, %s, 'game_host')
+                           ON CONFLICT DO NOTHING""", (ip, host))
+
+            def at(v, d):
+                return v(d) if callable(v) else v
+            for d in days:
+                n = at(name, d)
+                cur.execute("""INSERT INTO server_snapshots (server_id, date, name, map, max_players, players_peak)
+                               VALUES (%s, %s, %s, %s, %s, 3)""", (sid, d, n, at(map_, d), at(slots, d)))
+                cur.execute("""INSERT INTO server_names (server_id, name, first_seen) VALUES (%s, %s, %s)
+                               ON CONFLICT DO NOTHING""", (sid, n, dt.datetime.combine(d, dt.time(9), dt.timezone.utc)))
+                _store_list(cur, sid, d, list(at(mods, d)), None, "a2s")
+        cut = dt.date(2026, 12, 18)
+        server("stays", "10.70.0.1", "HostA", span, "Rearmed Alpha")
+        server("new", "10.70.0.2", "HostA", span[8:], "Bluebird Land")                    # 16 December
+        server("gone", "10.70.0.3", "HostA", span[:11], "Oldtimers Camp")                 # last on the 18th
+        server("too_soon", "10.70.0.4", "HostA", span[:14], "Quiet Since Yesterday")      # last on the 21st: counted
+        server("resold", "10.70.0.5", "HostB", [d for d in span if not cut <= d < cut + dt.timedelta(days=2)],
+               lambda d: "Wolfpack Chernarus" if d < cut else "Kittens Paradise",
+               map_=lambda d: "chernarusplus" if d < cut else "enoch", mods=lambda d: (1, 2, 3) if d < cut else (7, 8, 9))
+        server("default", "10.70.0.6", "HostB", span,
+               lambda d: "Pirates Bay" if d < cut else "Nitrado.net DayZ Server" if d == cut else "Vikings Hall",
+               slots=lambda d: 60 if d <= cut else 40)
+        server("renamed", "10.70.0.7", "HostB", span, lambda d: "Sunrise Town" if d < cut else "Moonlight City")
+        server("rebrand", "10.70.0.8", "HostB", span, lambda d: "Rusty Bucket" if d < cut else "Rusty Bucket Reborn", slots=99)
+        server("rotates", "10.70.0.9", "HostB", span, lambda d: "Apples Farm" if d.day % 2 else "Oranges Farmhouse")
+        server("left", "10.70.0.10", "HostB", span[:9], "Travellers Rest")
+        server("arrived", "10.70.0.11", "HostA", span[9:], "Travellers Rest")
+        cur.execute("""INSERT INTO server_moves (old_id, new_id, old_last_seen, new_first_seen, score, why, found_at)
+                       VALUES (%s, %s, '2026-12-16 09:00+00', '2026-12-17 09:00+00', 90, '{}', now())""",
+                    (ids["left"], ids["arrived"]))
+    conn.commit()
+    rep = hosts.run_and_log(conn, now)
+    assert rep["days"] == ["2026-12-15", "2026-12-21"]
+    rows = {r[0]: dict(zip(rep["columns"], r)) for r in rep["hosts"]}
+    a, b = rows["HostA"], rows["HostB"]
+    assert (a["new"], a["gone"], a["resold"], a["moved_in"], a["moved_out"]) == (1, 2, 0, 1, 0)
+    assert (b["new"], b["gone"], b["resold"], b["renamed"], b["moved_out"]) == (0, 0, 2, 1, 1)   # renamed: Sunrise
+    assert rep["switched"] == [["HostB", "HostA", 1]] and rep["total"][4] == 1
+    with conn.cursor() as cur:
+        cur.execute("SELECT server_id, kind, evidence, gap_days FROM server_handovers")
+        got = {r[0]: r[1:] for r in cur.fetchall()}
+        assert got[ids["resold"]] == ("resold", ["map", "mods", "gap"], 3)
+        assert got[ids["default"]] == ("resold", ["slots", "default_name"], 1)
+        assert got[ids["renamed"]][0] == "renamed" and ids["rebrand"] not in got
+        cur.execute("SELECT gone FROM host_daily WHERE host = 'HostA' AND date = '2026-12-22'")
+        assert cur.fetchone()[0] is None                       # too early to say
+        cur.execute("SELECT name FROM server_tenants WHERE server_id = %s", (ids["resold"],))
+        assert cur.fetchone()[0] == "Kittens Paradise"
+    assert hosts.run_and_log(conn, now + dt.timedelta(hours=2)) == rep     # once a day
+    nxt = hosts.run_and_log(conn, now + dt.timedelta(days=1))              # the next day starts where it stopped
+    assert nxt["days"] == ["2026-12-16", "2026-12-22"] and nxt["total"][6] == rep["total"][6]

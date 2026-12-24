@@ -409,6 +409,14 @@ stores what changed in `server_changes` (name, map, version, slots, mods, tags a
 settings), kept for good. Values that move by themselves aren't watched, and a field that flips 6+
 times in a day stops adding rows. Logged as `LAUNCHERDB_CHANGES`. Started 23 Dec 2026.
 
+### Hosting companies (owner only)
+
+`hosts.py` counts, per host and day, servers that are new, gone, resold (same address, new tenant),
+renamed or moved, from our own daily history. Estimates: a resale needs a completely different name
+plus two other changes. Tables `host_daily`, `server_tenants` and `server_handovers` (with the evidence);
+logged as `LAUNCHERDB_HOSTS`, daily counts at `GET /v1/{game}/admin/hosts`. Host names come from IPinfo
+Lite, so anything published from this needs their credit.
+
 ### Moved servers (measured only)
 
 Servers are stored by IP and query port, so a move starts a new one. `moves.py` pairs addresses that

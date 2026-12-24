@@ -136,6 +136,10 @@ def test_history_stats_mods_and_rust(client):
     assert client.get("/v1/asa/mods", headers=H()).status_code != 404       # ARK and Zomboid report mods
     assert client.get("/v1/pz/mods", headers=H()).status_code != 404
     assert client.get("/v1/rust/admin/mod-usage", headers=H()).status_code in (401, 403, 404)
+    assert client.get("/v1/dayz/admin/hosts").status_code == 401
+    r = client.get("/v1/dayz/admin/hosts", headers=H()).json()   # owner only
+    assert r["summary"] is None and r["daily"] == [] and "ipinfo" in str(r["attribution"]).lower()
+    assert client.get("/v1/dayz/admin/hosts", headers=H("ldb_wrong")).status_code in (401, 403)
     assert client.get("/v1/minecraft/servers", headers=H()).status_code == 404
     r = client.get("/v1/7dtd/servers", headers=H())               # no 7DTD scan yet: 503, not a crash
     assert r.status_code == 503 and "No data" in r.json()["error"]
