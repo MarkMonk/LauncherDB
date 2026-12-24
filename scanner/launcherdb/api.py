@@ -508,10 +508,11 @@ def _history_doc(g: str, server_id: int, days: int, now: dt.datetime) -> dict:
         raise HTTPException(404, "No such server in the launcher feed")
     points = _rows(g, f"""
         SELECT (extract(epoch FROM checked_at) * 1000)::bigint AS t, {_HISTORY_COUNT} AS players,
-               max_players, online OR coalesce(steam_players, 0) > 0 AS online   -- Steam saw players: it was up
+               max_players, online OR coalesce(steam_players, 0) > 0 AS online,   -- Steam saw players: it was up
+               false AS quick
         FROM player_checks WHERE server_id = %s AND checked_at > %s
         UNION ALL
-        SELECT (extract(epoch FROM checked_at) * 1000)::bigint, players, max_players, true
+        SELECT (extract(epoch FROM checked_at) * 1000)::bigint, players, max_players, true, true
         FROM quick_checks WHERE server_id = %s AND checked_at > %s ORDER BY t""",
         (server_id, now - dt.timedelta(days=days)) * 2)
     # the daily average uses regular checks only (evenly spaced); peaks use both
@@ -528,6 +529,13 @@ def _history_doc(g: str, server_id: int, days: int, now: dt.datetime) -> dict:
         r["peak"] = max(r["peak"], quick.get(r["date"], 0))
     day_ago = int((now - dt.timedelta(hours=24)).timestamp() * 1000)   # days is 1 or more
     last_day = [r["players"] for r in points if r["t"] > day_ago]
+    if days > 1:   # charts of a week or more: a point per half hour, a regular check's if there is one
+        slots = {}
+        for r in points:
+            k = r["t"] // 1_800_000
+            if k not in slots or not r["quick"] or slots[k]["quick"]:
+                slots[k] = r
+        points = list(slots.values())
     return {
         "id": server_id, "game": g,
         # online: false only where the server didn't answer that check
@@ -544,7 +552,8 @@ def launcher_server_history(request: Request, server_id: int, game: str = "dayz"
 
     - `server_id`: the `id` from `/v1/servers`. Ids are only unique within a game, so pass the
       same `game` as for the feed (dayz, rust, 7dtd, scum, pz, asa).
-    - `days`: 1, 7 or 14: how far `points` go back (one per check). `daily` always covers up to
+    - `days`: 1, 7 or 14: how far `points` go back (1: every check, about every 10 minutes
+      on busy DayZ, Rust and 7 Days to Die servers; 7 and 14: one per half hour). `daily` always covers up to
       30 days (UTC), as far as our own checks go.
 
     Counts are the feed's: inflated ones are already corrected. A point has `online: false` when

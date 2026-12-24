@@ -323,13 +323,17 @@ whole check takes 20 seconds to 2 minutes. Set it to an empty value to switch th
 counted checks now go by time too: a short list is accepted as real only after 3 refusals over
 4+ hours, and SCUM's frozen-list guard remembers 12 hours of lists.
 
-### Quick checks (DayZ, Rust)
+### Quick checks (DayZ, Rust, 7 Days to Die)
 
 `QUICK_CHECK_CRON` runs `quick.py` between the regular checks: it asks only feed servers that had
 players in the last 24 hours, with no Steam list, mods or analysis. Counts go to `quick_checks` (14
 days) and `server_current`, so the feed and the public history update every 30 minutes. Totals,
 trust, restarts, reports and daily averages still use regular checks only. Each run logs
 `Quick check: {...}`. A server that doesn't answer keeps its last state.
+
+`BUSY_CHECK_CRON` runs the same thing at the 10-minute marks in between, for servers showing players
+at the last check only. DayZ pauses while its regular check runs (about 15 minutes every two hours).
+Public history: every check for `days=1`, one point per half hour for 7 and 14.
 
 ### Left out of the feed
 
@@ -524,7 +528,7 @@ answer web requests.
   "per_day": 10000}`; the key is shown once. Revoke: `DELETE /v1/admin/keys/{id}`.
 - **Limits.** Per key per minute and per day; usage is saved to `api_usage` every minute.
 - **Caching.** Answers are cached 60 s and carry an `ETag`; send it in `If-None-Match` to get
-  `304 Not Modified`. Data changes once per check (every 2 hours; SCUM, ARK and Project Zomboid every 30 minutes; DayZ and Rust servers with recent players every 30 minutes through quick checks).
+  `304 Not Modified`. Data changes once per check (every 2 hours; SCUM, ARK and Project Zomboid every 30 minutes; DayZ, Rust and 7 Days to Die servers with recent players every 30 minutes, and those with players now about every 10, through quick checks).
 - **Data.** `server_current` (each game's schema) holds every visible server as of the latest
   check with its honest player count, rebuilt after every check: the API never searches
   `player_checks` for the list. Visible = not a farm listing, fake network, excluded name,

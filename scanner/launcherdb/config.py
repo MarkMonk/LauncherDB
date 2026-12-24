@@ -100,8 +100,16 @@ _EXTRA_CHECKS = {
 }
 # Quick checks (quick.py): only servers that had players in the last day, for games whose regular
 # check is slow. Not at 04:07, when DayZ's full scan starts.
-_QUICK_CHECKS = {"dayz": "7 0-3,5-23 * * *; 37 1-23/2 * * *", "rust": "37 * * * *; 7 */2 * * *"}
+_QUICK_CHECKS = {"dayz": "7 0-3,5-23 * * *; 37 1-23/2 * * *", "rust": "37 * * * *; 7 */2 * * *",
+                 "7dtd": "7 * * * *; 37 */2 * * *"}
+# Between those, busy checks: the same, but only servers showing players at the last check, so their
+# counts are at most about 10 minutes old. A regular check that finds another check running is skipped
+# altogether, so none may start just before one (tested) or while a long one normally still runs.
+_BUSY_CHECKS = {"dayz": "17,27 0-3,5-23 * * *; 47 1-23/2 * * *; 57 * * * *",
+                "rust": "17,27,57 * * * *; 47 0-4,6-23 * * *",
+                "7dtd": "17,27 0-6,8-23 * * *; 47,57 * * * *"}
 QUICK_CHECK_CRON = os.environ.get("QUICK_CHECK_CRON", _QUICK_CHECKS.get(GAME, ""))
+BUSY_CHECK_CRON = os.environ.get("BUSY_CHECK_CRON", _BUSY_CHECKS.get(GAME, ""))
 EXTRA_CHECKS_CRON = os.environ.get("EXTRA_CHECKS_CRON", _EXTRA_CHECKS.get(GAME, ""))
 RUN_FULL_SCAN_ON_START = os.environ.get("RUN_FULL_SCAN_ON_START", "1") == "1"
 

@@ -466,6 +466,17 @@ def test_public_server_history(client):
     api._history.clear()
     r = client.get(url)
     assert [p["players"] for p in r.json()["points"]] == [58, 0, 5, 55, 42] and r.json()["peak24h"] == 55
+    with psycopg.connect(URL) as c, c.cursor() as cur:        # 10-minute checks: all of them for a day,
+        base = (now - dt.timedelta(hours=4)).replace(minute=0, second=0, microsecond=0)
+        for m, n in ((1, 50), (11, 51), (21, 52)):            # one per half hour for longer
+            cur.execute("INSERT INTO quick_checks VALUES (%s, %s, %s, 60)", (ids["Busy"], base + dt.timedelta(minutes=m), n))
+    api._history.clear()
+    assert {50, 51, 52} <= {p["players"] for p in client.get(url + "?days=1").json()["points"]}
+    week = [p["players"] for p in client.get(url).json()["points"]]
+    assert 52 in week and not {50, 51} & set(week)
+    with psycopg.connect(URL) as c, c.cursor() as cur:
+        cur.execute("DELETE FROM quick_checks WHERE players IN (50, 51, 52)")
+    api._history.clear()
     etag = r.headers["etag"]
     api._history.clear()                                      # rebuilt later: same data, same ETag
     assert client.get(url, headers={"If-None-Match": "W/" + etag}).status_code == 304

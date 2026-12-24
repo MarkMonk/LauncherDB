@@ -1778,6 +1778,15 @@ async def test_quick_check(conn, monkeypatch):
         cur.execute("SELECT count(*) FROM player_checks WHERE checked_at = %s", (now,))
         assert cur.fetchone()[0] == 0
     conn.commit()
+    # a busy check asks only servers showing players; one that has emptied then drops out
+    with conn.cursor() as cur:
+        cur.execute("UPDATE server_current SET players = 0 WHERE server_id = %s", (ids["Silent"],))
+    conn.commit()
+    asked.clear()
+    r = await quick.check(conn, now + dt.timedelta(minutes=10), busy=True)
+    assert (r["kind"], r["asked"]) == ("busy", 1) and set(asked) == {"10.88.0.1"}
+    asked.clear()
+    assert (await quick.check(conn, now + dt.timedelta(minutes=20)))["asked"] == 2
     await quick.check(conn, now + dt.timedelta(days=15))              # old rows go
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM quick_checks WHERE checked_at = %s", (now,))
@@ -2328,3 +2337,30 @@ def test_old_mod_rows_are_copied_exactly_once(conn):
         assert cur.fetchone()[0] == sum(map(len, want.values()))   # the old table is left alone
     assert got == want
     assert db.migrate_mod_lists(conn) is None
+
+
+def test_quick_and_busy_checks_never_block_a_regular_one():
+    """A regular check that finds another running is skipped, so nothing may start in the 5 minutes
+    before one (a quick check takes up to 2), and no two at the same minute."""
+    from launcherdb import config
+    from launcherdb.main import triggers
+    regular = {"dayz": "7 4 * * *; 37 */2 * * *", "rust": "47 5 * * *; 7 1-23/2 * * *",
+               "7dtd": "17 7 * * *; 37 1-23/2 * * *"}
+
+    def minutes(crons):
+        out, start = [], dt.datetime(2026, 12, 24, tzinfo=dt.timezone.utc)
+        for t in triggers(crons):
+            at = t.get_next_fire_time(None, start)
+            while at < start + dt.timedelta(days=1):
+                out.append(int((at - start).total_seconds() // 60))
+                at = t.get_next_fire_time(at, at + dt.timedelta(seconds=1))
+        return out
+    for game, crons in regular.items():
+        reg = minutes(crons)
+        between = minutes(config._QUICK_CHECKS[game]) + minutes(config._BUSY_CHECKS[game])
+        assert len(between) == len(set(between)), game
+        assert not [(q, r) for q in between for r in reg if 0 <= (r - q) % 1440 < 5], game
+        every = sorted(set(between + reg))
+        gaps = [b - a for a, b in zip(every, every[1:])]
+        assert max(gaps) <= (50 if game == "dayz" else 20), (game, max(gaps))
+        assert sum(g == 10 for g in gaps) / len(gaps) > 0.8, game

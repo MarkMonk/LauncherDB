@@ -156,13 +156,13 @@ def extra_checks() -> list[CronTrigger]:
     return triggers(config.EXTRA_CHECKS_CRON)
 
 
-def _run_quick() -> None:
-    """A quick check (quick.py), unless a regular one is running."""
+def _run_quick(busy: bool = False) -> None:
+    """A quick or busy check (quick.py), unless a regular one is running."""
     if not _lock.acquire(blocking=False):
         log.info("Skipping quick check: another scan is still running")
         return
     try:
-        asyncio.run(quick.run())
+        asyncio.run(quick.run(busy))
     finally:
         _lock.release()
 
@@ -204,6 +204,10 @@ def serve() -> None:
         sched.add_job(_run_quick, trigger, id=f"quick-{i}", max_instances=1, coalesce=True)
     if config.QUICK_CHECK_CRON:
         log.info("Quick checks: '%s' (UTC)", config.QUICK_CHECK_CRON)
+    for i, trigger in enumerate(triggers(config.BUSY_CHECK_CRON)):
+        sched.add_job(_run_quick, trigger, args=[True], id=f"busy-{i}", max_instances=1, coalesce=True)
+    if config.BUSY_CHECK_CRON:
+        log.info("Busy checks: '%s' (UTC)", config.BUSY_CHECK_CRON)
     if config.STATUS_EVERY_MIN > 0:
         sched.add_job(status.log_status, "interval", minutes=config.STATUS_EVERY_MIN, id="status",
                       max_instances=1, coalesce=True, next_run_time=dt.datetime.now(dt.timezone.utc))

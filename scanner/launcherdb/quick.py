@@ -3,7 +3,11 @@
 A regular DayZ check takes about 15 minutes (Steam's list is mostly farm listings, and mods are
 read), Rust's about 4, so neither can run every 30 minutes. A quick check asks only the servers
 in the launcher feed that had players in the last 24 hours, straight from their own addresses:
-no Steam list, no mods, no analysis.
+no Steam list, no mods, no analysis. 7 Days to Die has them too since 24 Dec 2026.
+
+Busy checks (busy=True, every 10 minutes in between) are the same for fewer servers: those showing
+players at the last check of any kind. One that has just emptied drops out until the next quick or
+regular check, and one that fills from empty is picked up there.
 
 Results go to their own table, quick_checks (honest player count only, kept KEEP_DAYS days), and
 update players, queue and last-populated in server_current, so the feed and the public history
@@ -37,6 +41,7 @@ SELECT c.server_id, host(c.ip), c.query_port, c.game_port, c.name, coalesce(c.ma
 FROM server_current c JOIN servers s ON s.id = c.server_id
 LEFT JOIN player_checks p ON p.server_id = c.server_id AND p.checked_at = c.checked_at
 WHERE (c.trust_score IS NULL OR c.trust_score >= %s) AND s.last_populated > %s - make_interval(hours => %s)
+  AND (NOT %s OR c.players > 0)
 ORDER BY c.players DESC NULLS LAST, c.server_id
 """
 
@@ -54,11 +59,11 @@ def count(own: int, steam_then: int | None, own_then: int | None, verdict: str |
     return own if honest_then else lower
 
 
-async def check(conn, now: dt.datetime | None = None) -> dict:
+async def check(conn, now: dt.datetime | None = None, busy: bool = False) -> dict:
     now = now or dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     t0 = time.monotonic()
     with conn.cursor() as cur:
-        cur.execute(_CANDIDATES, (gamehub.FEED_MIN_TRUST, now, ACTIVE_HOURS))
+        cur.execute(_CANDIDATES, (gamehub.FEED_MIN_TRUST, now, ACTIVE_HOURS, busy))
         rows = cur.fetchall()
     conn.commit()
     items = []
@@ -82,22 +87,25 @@ async def check(conn, now: dt.datetime | None = None) -> dict:
                                queue = coalesce(%s, queue), online = true,
                                last_populated = CASE WHEN %s > 0 THEN %s ELSE last_populated END
                            WHERE server_id = %s""", [(n, m, q, n, now, s) for s, n, m, q in out])
-        cur.execute("UPDATE servers SET last_populated = %s WHERE id = ANY(%s)", (now, [s for s, n, *_ in out if n > 0]))
+        # to the hour is enough here: servers is a wide table and this runs every few minutes
+        cur.execute("""UPDATE servers SET last_populated = %s WHERE id = ANY(%s)
+                         AND (last_populated IS NULL OR last_populated < %s - interval '1 hour')""",
+                    (now, [s for s, n, *_ in out if n > 0], now))
         cur.execute("DELETE FROM quick_checks WHERE checked_at < %s - make_interval(days => %s)", (now, KEEP_DAYS))
         cur.execute("SELECT count(*), pg_total_relation_size('quick_checks') / 1048576 FROM quick_checks")
         stored, mb = cur.fetchone()
     conn.commit()
-    rep = {"asked": len(items), "answered": len(out), "with_players": sum(1 for _s, n, *_ in out if n > 0),
+    rep = {"kind": "busy" if busy else "quick", "asked": len(items), "answered": len(out), "with_players": sum(1 for _s, n, *_ in out if n > 0),
            "players": sum(n for _s, n, *_ in out), "seconds": round(time.monotonic() - t0),
            "rows_stored": stored, "mb": int(mb)}
     log.info("Quick check: %s", rep)
     return rep
 
 
-async def run() -> None:
+async def run(busy: bool = False) -> None:
     conn = db.connect()
     try:
-        await check(conn)
+        await check(conn, busy=busy)
     except Exception:  # noqa: BLE001 - the regular checks carry on either way
         conn.rollback()
         log.exception("Quick check failed")
