@@ -2584,13 +2584,15 @@ def test_host_words_and_evidence():
     from launcherdb import hosts
     assert hosts.words("Nitrado.net DayZ Server 1234") == frozenset() == hosts.words("My Test Server | EU")
     assert "rearmed" in hosts.words("Rearmed EU4 | Solo Duo") and "сталкер" in hosts.words("[RU] Сталкер PvE")
+    assert hosts.same_tenant("ScumChanSkiy", "SkumChanSkiy") and hosts.same_tenant("Steathy", "ScorchedSteathy")
+    assert hosts.same_tenant("Rusty Bucket | EU", "Rusty Bucket Reborn") and not hosts.same_tenant("Cajun Island", "HAPPY ISLAND")
     old = {"map": "Chernarus", "slots": 60, "perspective": "3PP", "mods": [1, 2, 3]}
     assert hosts.evidence(old, old | {"mods": None}, 1, False, False) == []
     assert hosts.evidence(old, old | {"map": "Livonia", "mods": [7, 8, 9]}, 5, True, True) == [
         "map", "mods", "settings", "gap", "default_name"]
 
 
-def test_host_turnover(conn):
+def test_host_turnover(conn, monkeypatch):
     from launcherdb import hosts
     from launcherdb.db import _store_list
     today = dt.date(2026, 12, 24)
@@ -2658,5 +2660,8 @@ def test_host_turnover(conn):
         cur.execute("SELECT name FROM server_tenants WHERE server_id = %s", (ids["resold"],))
         assert cur.fetchone()[0] == "Kittens Paradise"
     assert hosts.run_and_log(conn, now + dt.timedelta(hours=2)) == rep     # once a day
+    monkeypatch.setattr(hosts, "VERSION", "x")                             # a new rule starts again: same result
+    again = hosts.run_and_log(conn, now)
+    assert again["total"] == rep["total"] and again["hosts"] == rep["hosts"]
     nxt = hosts.run_and_log(conn, now + dt.timedelta(days=1))              # the next day starts where it stopped
     assert nxt["days"] == ["2026-12-16", "2026-12-22"] and nxt["total"][6] == rep["total"][6]

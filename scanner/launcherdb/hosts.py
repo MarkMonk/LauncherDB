@@ -5,10 +5,11 @@ checks as LAUNCHERDB_HOSTS. All of it is seen from outside, so these are estimat
 sell, not their figures: trials, unlisted servers and prices don't show.
 
   new      an address (IP and query port) first seen that day, unless it is a server that moved
-           there (moves.py, strong matches only)
+           there (moves.py, strong matches only). ARK rentals with a password count as neither new nor
+           gone: they are only listed while they have players
   gone     last seen that day, not answering since either (uptime.py), and not moved away.
            Counted after GONE_SEEN days, final after GONE_FINAL
-  resold   the address has a new tenant: a name sharing no distinctive word with the one before, and
+  resold   the address has a new tenant: a name sharing no distinctive word with the one before (nor nearly), and
            at least MIN_EVIDENCE of: other map, slots or perspective, other mods, other
            description / website / language / world / tags, a gap of 2+ days, or a host's default
            name in between (what a fresh install shows)
@@ -30,13 +31,14 @@ import re
 import statistics
 import time
 from collections import Counter, defaultdict
+from difflib import SequenceMatcher
 
 from . import analysis, config, db
 from .mod_report import STOPWORDS
 
 log = logging.getLogger(__name__)
 
-VERSION = "1"
+VERSION = "2"               # a new version works everything out again from the daily history
 MIN_EVIDENCE = 2
 GONE_SEEN, GONE_FINAL = 3, 14
 RECOUNT = 20
@@ -58,6 +60,19 @@ _WORD = re.compile(r"[^\W\d_]{3,}")
 def words(name: str | None) -> frozenset[str]:
     """Distinctive words of a server name; empty for a host's default name."""
     return frozenset(w for w in _WORD.findall(analysis.normalize_name(name)) if w not in _DEFAULTS)
+
+
+def same_tenant(a: str | None, b: str | None) -> bool:
+    """A distinctive word in common, exactly or nearly: 'ScumChanSkiy' / 'SkumChanSkiy',
+    'Steathy' / 'ScorchedSteathy'."""
+    x, y = words(a), words(b)
+    if x & y:
+        return True
+    for v in x:
+        for w in y:
+            if min(len(v), len(w)) >= 5 and (v in w or w in v or SequenceMatcher(None, v, w).ratio() >= 0.8):
+                return True
+    return False
 
 
 def evidence(old: dict, new: dict, gap_days: int, reset: bool, settings: bool) -> list[str]:
@@ -106,7 +121,7 @@ def tenants(conn, day: dt.date) -> dict:
             if t is None:
                 keep.append((sid, day, day, name, now))
                 continue
-            if w & words(t[1]):   # same tenant: what couldn't be read today stays as it was
+            if same_tenant(name, t[1]):   # same tenant: what couldn't be read today stays as it was
                 old = dict(zip(("map", "slots", "perspective", "mods"), t[2:6]))
                 keep.append((sid, None, day, name, {k: v if v is not None else old[k] for k, v in now.items()}))
                 continue
@@ -147,7 +162,10 @@ def tenants(conn, day: dt.date) -> dict:
 _COUNT_SQL = """
 WITH s AS (
     SELECT s.id, s.first_seen::date AS first_day, s.last_seen::date AS last_day,
-           coalesce(i.provider, %(other)s) AS host, coalesce(i.provider_kind, 'other') AS kind
+           coalesce(i.provider, %(other)s) AS host, coalesce(i.provider_kind, 'other') AS kind,
+           -- ARK rentals with a password are only on our list while they have players (asa.keep)
+           %(asa)s AND s.is_official IS NOT TRUE AND EXISTS (
+               SELECT 1 FROM server_state st WHERE st.server_id = s.id AND st.state->>'password' = 'true') AS comes_and_goes
     FROM servers s LEFT JOIN ip_info i ON i.ip = s.ip
     WHERE s.excluded IS NULL AND s.main_server_id IS NULL AND s.override IS DISTINCT FROM 'fake'
       AND coalesce(s.trust_score, 100) >= 50
@@ -164,12 +182,12 @@ e AS (
     WHERE n.date BETWEEN %(a)s AND %(b)s AND n.players_peak > 0
     UNION ALL
     SELECT s.first_day, s.host, s.kind, 'new' FROM s
-    WHERE s.first_day BETWEEN %(a)s AND %(b)s AND s.first_day > %(start)s::date + 1
+    WHERE s.first_day BETWEEN %(a)s AND %(b)s AND s.first_day > %(start)s::date + 1 AND NOT s.comes_and_goes
       AND NOT EXISTS (SELECT 1 FROM mv WHERE mv.new_id = s.id)
     UNION ALL
     SELECT s.last_day, s.host, s.kind, 'gone' FROM s LEFT JOIN server_uptime u ON u.server_id = s.id
     WHERE s.last_day BETWEEN %(a)s AND LEAST(%(b)s::date, %(today)s::date - %(seen)s)
-      AND (u.server_id IS NULL OR u.down_since IS NOT NULL)
+      AND (u.server_id IS NULL OR u.down_since IS NOT NULL) AND NOT s.comes_and_goes
       AND NOT EXISTS (SELECT 1 FROM mv WHERE mv.old_id = s.id)
     UNION ALL
     SELECT h.date, s.host, s.kind, h.kind FROM server_handovers h JOIN s ON s.id = h.server_id
@@ -200,7 +218,7 @@ def count(conn, today: dt.date) -> None:
         a, b = max(start, today - dt.timedelta(days=RECOUNT)), today - dt.timedelta(days=1)
         cur.execute("DELETE FROM host_daily WHERE date BETWEEN %s AND %s", (a, b))
         cur.execute(_COUNT_SQL, {"a": a, "b": b, "today": today, "start": start, "seen": GONE_SEEN,
-                                 "score": MOVE_SCORE, "other": OTHER})
+                                 "score": MOVE_SCORE, "other": OTHER, "asa": config.IS_ASA})
     conn.commit()
 
 
@@ -251,6 +269,11 @@ def run_and_log(conn, now: dt.datetime) -> dict | None:
         if not rep or rep["version"] != VERSION or rep["computed"] != today.isoformat():
             t0 = time.monotonic()
             done = db.meta_get(conn, "hosts_tenants_day")
+            if rep and rep["version"] != VERSION:   # the rule changed: start again
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM server_handovers")
+                    cur.execute("DELETE FROM server_tenants")
+                done = None
             with conn.cursor() as cur:
                 cur.execute("SELECT DISTINCT date FROM server_snapshots WHERE date < %s AND date > %s ORDER BY 1",
                             (today, dt.date.fromisoformat(done) if done else dt.date(2000, 1, 1)))
