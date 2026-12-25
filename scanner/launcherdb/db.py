@@ -107,11 +107,13 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
     if wipe:
         cur.execute(
             """
-            INSERT INTO server_wipes (server_id, wipe_date, source, first_seen, last_seen)
-            VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT (server_id, wipe_date) DO UPDATE SET last_seen = EXCLUDED.last_seen
+            INSERT INTO server_wipes (server_id, wipe_date, source, first_seen, last_seen, wiped_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (server_id, wipe_date) DO UPDATE SET last_seen = EXCLUDED.last_seen,
+                source = CASE WHEN EXCLUDED.source = 'born' THEN 'born' ELSE server_wipes.source END,
+                wiped_at = COALESCE(EXCLUDED.wiped_at, server_wipes.wiped_at)
             """,
-            (server_id, wipe[0], wipe[1], now, now),
+            (server_id, wipe[0], wipe[1], now, now, wiped_at if wipe[1] == "born" else None),
         )
     if name:
         cur.execute(

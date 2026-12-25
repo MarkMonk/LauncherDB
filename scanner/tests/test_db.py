@@ -2847,3 +2847,92 @@ def test_game_updates(conn):
     assert up["hours"] == {"first_seen": "2026-12-18T08:00+00:00", "to_50pct": 2.0, "to_80pct": 4.0, "to_90pct": 4.0}
     assert updates._now(conn)[0][:2] == ["1.2", 30]
     assert updates.run_and_log(conn, at + dt.timedelta(hours=2))["seconds"] == rep["seconds"]    # not worked out again
+
+
+def _wipe_server(cur, port, first, game="rust", tags=None):
+    cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, trust_score, tags)
+                   VALUES (%s, '10.96.0.1', %s, %s, now(), 90, %s) RETURNING id""", (game, port, first, tags))
+    return cur.fetchone()[0]
+
+
+def test_wipe_results(conn, monkeypatch):
+    from launcherdb import config, wipes
+    monkeypatch.setattr(config, "IS_RUST", True)
+    monkeypatch.setattr(wipes, "MIN_GROUP", 1)
+    utc = dt.timezone.utc
+    start, now = dt.datetime(2026, 12, 9, tzinfo=utc), dt.datetime(2026, 12, 24, 1, tzinfo=utc)
+    wipe = dt.datetime(2026, 12, 14, 19, tzinfo=utc)             # a Monday
+    with conn.cursor() as cur:
+        a, b, c = (_wipe_server(cur, p, start, tags=["weekly"]) for p in (1, 2, 3))
+        t = start
+        while t < now:
+            # a: 10 before, 40 on day 1, 20 after. The game as a whole doubles from the wipe on.
+            on = 10 if t < wipe else 40 if t < wipe + dt.timedelta(days=1) else 20
+            for sid, n in ((a, on), (b, 10), (c, 1)):
+                cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                               VALUES (%s, %s, %s, %s, true)""", (sid, t, n, n))
+            cur.execute("INSERT INTO check_totals VALUES (%s, 'community', 'all', '', 3, 3, 3, %s, 0, 0, 0, 0)",
+                        (t, 1000 if t < wipe else 2000))
+            t += dt.timedelta(hours=2)
+
+        def known(sid, at, exact=True, source="born", seen=None):
+            cur.execute("INSERT INTO server_wipes VALUES (%s, %s, %s, %s, %s, %s)",
+                        (sid, at.date(), source, seen or at, now, at if exact else None))
+        known(a, wipe)
+        known(a, dt.datetime(2026, 12, 7, 19, tzinfo=utc), exact=False, seen=start)      # before we started: no time
+        known(b, dt.datetime(2026, 12, 15, 12, tzinfo=utc), exact=False, seen=dt.datetime(2026, 12, 15, 14, tzinfo=utc))
+        known(b, dt.datetime(2026, 12, 17, 13, tzinfo=utc))                                # 2 days on: spoils both
+        known(c, wipe, source="dated")                                                   # from a name: left out
+    conn.commit()
+    rep = wipes.run_and_log(conn, now)
+    assert rep is not None and rep["timed"] == 3 and rep["used"] == 2
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM wipe_results WHERE server_id = %s", (a,))
+        r = dict(zip([d.name for d in cur.description], cur.fetchone()))
+        assert (r["how"], r["days_since_last"], r["before_avg"], r["day1_peak"], r["day1_avg"], r["day3_avg"],
+                r["day7_avg"]) == ("exact", 7.3, 10, 40, 40, 20, 20)
+        assert r["day1_share"] / r["before_share"] == 2                                   # 4x players, 2x share
+        cur.execute("""SELECT wiped_at, how, before_avg IS NULL, day1_avg, day3_avg FROM wipe_results
+                       WHERE server_id = %s ORDER BY 1""", (b,))
+        first, second = cur.fetchall()
+        assert first[0] == dt.datetime(2026, 12, 15, 13, tzinfo=utc) and first[1:] == ("check", False, 10, None)
+        assert second[1:] == ("exact", True, 10, 10)
+    mon = dict((x[0], x) for x in rep["weekday"])["Mon"]
+    assert mon[1:7] == [1, 10, 40, 4, 2, 100] and mon[8:] == [0.5, 0.5, 1]
+    assert rep["cadence"][0][:2] == ["weekly", 2]
+    assert wipes.run_and_log(conn, now + dt.timedelta(hours=2))["seconds"] == rep["seconds"]
+
+
+def test_wipes_from_day_reset(conn, monkeypatch):
+    import json
+    from launcherdb import config, wipes
+    monkeypatch.setattr(config, "IS_SDTD", True)
+    now = dt.datetime(2026, 12, 25, 12, tzinfo=dt.timezone.utc)
+    before = now - dt.timedelta(hours=2)
+    with conn.cursor() as cur:
+        ids = [_wipe_server(cur, 10 + i, before, "7dtd") for i in range(5)]
+
+        def show(days, at):
+            for sid, d in zip(ids, days):
+                cur.execute("UPDATE servers SET list_info = %s, last_seen = %s WHERE id = %s", (json.dumps({"day": d}), at, sid))
+                cur.execute("INSERT INTO player_checks (server_id, checked_at, online) VALUES (%s, %s, true)", (sid, at))
+        show((50, 3, 500, 40, None), before)
+        assert wipes.detect(conn, before) == 0
+        show((2, 1, 200, 41, 5), now)       # wiped / too early to tell / an old save put back / going on / new
+        assert wipes.detect(conn, now) == 1
+        cur.execute("SELECT server_id, source, wiped_at FROM server_wipes")
+        assert cur.fetchall() == [(ids[0], "reset", now - dt.timedelta(hours=1))]
+        cur.execute("SELECT day FROM server_days ORDER BY server_id")
+        assert [r[0] for r in cur.fetchall()] == [2, 1, 200, 41, 5]
+
+
+def test_wipe_time_is_kept(conn):
+    from launcherdb import db, names
+    now = dt.datetime(2026, 12, 25, 12, tzinfo=dt.timezone.utc)
+    born = dt.datetime(2026, 12, 24, 19, 5, tzinfo=dt.timezone.utc)
+    with conn.cursor() as cur:
+        for source, at in (("dated", None), ("born", born), ("dated", None)):
+            sid = db.upsert_server(cur, "rust", "10.97.0.1", 1, None, None, "X", "m", "1", now, True, wiped_at=at,
+                                   name_info=names.NameInfo(wipe_date=born.date(), wipe_source=source))
+        cur.execute("SELECT source, wiped_at FROM server_wipes WHERE server_id = %s", (sid,))
+        assert cur.fetchall() == [("born", born)]

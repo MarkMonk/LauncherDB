@@ -701,3 +701,29 @@ CREATE TABLE IF NOT EXISTS version_checks (
     players      INTEGER     NOT NULL,
     PRIMARY KEY (checked_at, version)
 );
+
+-- Wipe results (wipes.py). Owner only.
+ALTER TABLE server_wipes ADD COLUMN IF NOT EXISTS wiped_at TIMESTAMPTZ;   -- the time, where known (source 'reset': +-1 check)
+CREATE TABLE IF NOT EXISTS server_days (         -- 7 Days to Die, ARK: in-game day at the latest check
+    server_id  BIGINT      PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+    day        INTEGER     NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wipe_results (        -- players around each timed wipe; kept for good
+    server_id       BIGINT      NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    wiped_at        TIMESTAMPTZ NOT NULL,
+    how             TEXT        NOT NULL,        -- exact / check (within about 2 hours)
+    days_since_last REAL,
+    before_avg      REAL,                        -- the 72 hours before; NULL: too few checks or another wipe in them
+    before_share    REAL,                        -- _share: per million of the game's players at the same checks
+    day1_peak       INTEGER,
+    day1_avg        REAL,
+    day1_share      REAL,
+    day2_avg        REAL,
+    day2_share      REAL,
+    day3_avg        REAL,
+    day3_share      REAL,
+    day7_avg        REAL,
+    day7_share      REAL,
+    PRIMARY KEY (server_id, wiped_at)
+);

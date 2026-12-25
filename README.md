@@ -432,6 +432,12 @@ servers moved, stayed behind or stopped answering after 0, 1, 2, 3 and 7 days (w
 stops answering for comparison), the same per hosting company, hours to 50/80/90%, and players against the
 week before. Logged as `LAUNCHERDB_UPDATES`, owner only at `GET /v1/{game}/admin/updates`.
 
+**Wipe results (`wipes.py`).** Players in the 72 hours before each wipe and on days 1, 2, 3 and 7 after, in
+`wipe_results`, also as a share of all the game's players at the same checks. Rust and Zomboid report the
+time; on 7 Days to Die and ARK a wipe is the in-game day falling back to the start (from 25 Dec 2026).
+DayZ and SCUM give no times and are left out. Medians by weekday, time, wipe schedule and size are logged
+as `LAUNCHERDB_WIPES`, owner only at `GET /v1/{game}/admin/wipes`.
+
 ### Moved servers (measured only)
 
 Servers are stored by IP and query port, so a move starts a new one. `moves.py` pairs addresses that

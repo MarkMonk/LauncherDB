@@ -845,7 +845,8 @@ def _owner_details(g: str, sid: int) -> dict:
                          FROM player_checks WHERE server_id = %s ORDER BY checked_at DESC LIMIT 12""", (sid,))
     rs = _rows(g, """SELECT restarted_at, kind FROM server_restarts WHERE server_id = %s
                      ORDER BY restarted_at DESC LIMIT 20""", (sid,))
-    return {**(s or {}), "duplicate_links": links, "recent_checks": recent, "recent_restarts": rs}
+    wiped = _rows(g, """SELECT * FROM wipe_results WHERE server_id = %s ORDER BY wiped_at DESC LIMIT 20""", (sid,))
+    return {**(s or {}), "duplicate_links": links, "recent_checks": recent, "recent_restarts": rs, "wipe_results": wiped}
 
 
 @app.get("/v1/{game}/servers/{server_id}/history", tags=["servers"])
@@ -1135,6 +1136,17 @@ def game_updates(request: Request, game: str, days: int = Query(14, ge=1, le=90)
         return {"game": g, "summary": json.loads(rep["value"]) if rep else None, "attribution": ATTRIBUTION,
                 "checks": _rows(g, """SELECT * FROM version_checks WHERE checked_at > now() - make_interval(days => %s)
                                       AND servers >= 5 ORDER BY checked_at DESC, servers DESC""", (days,))}
+    return answer(request, build)
+
+
+@app.get("/v1/{game}/admin/wipes", tags=["owner"])
+def wipe_results(request: Request, game: str, key: Key = Depends(require_owner)):
+    """What wipes do for players (wipes.py): medians by weekday, time, how often servers wipe, and size."""
+    g = _game(game)
+
+    def build():
+        rep = _one(g, "SELECT value FROM meta WHERE key = 'wipes_report'")
+        return {"game": g, "summary": json.loads(rep["value"]) if rep else None, "attribution": ATTRIBUTION}
     return answer(request, build)
 
 
