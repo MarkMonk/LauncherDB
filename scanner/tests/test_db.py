@@ -2859,6 +2859,7 @@ def test_wipe_results(conn, monkeypatch):
     from launcherdb import config, wipes
     monkeypatch.setattr(config, "IS_RUST", True)
     monkeypatch.setattr(wipes, "MIN_GROUP", 1)
+    monkeypatch.setattr(wipes, "MIN_VALUES", 1)
     utc = dt.timezone.utc
     start, now = dt.datetime(2026, 12, 9, tzinfo=utc), dt.datetime(2026, 12, 24, 1, tzinfo=utc)
     wipe = dt.datetime(2026, 12, 14, 19, tzinfo=utc)             # a Monday
@@ -2898,9 +2899,22 @@ def test_wipe_results(conn, monkeypatch):
         assert first[0] == dt.datetime(2026, 12, 15, 13, tzinfo=utc) and first[1:] == ("check", False, 10, None)
         assert second[1:] == ("exact", True, 10, 10)
     mon = dict((x[0], x) for x in rep["weekday"])["Mon"]
-    assert mon[1:7] == [1, 10, 40, 4, 2, 100] and mon[8:] == [0.5, 0.5, 1]
-    assert rep["cadence"][0][:2] == ["weekly", 2]
+    assert mon[1:8] == [1, 1, 10, 40, 4, 2, 100] and mon[9:] == [0.5, 0.5]
+    assert rep["cadence"][0][:3] == ["weekly", 2, 2]
     assert wipes.run_and_log(conn, now + dt.timedelta(hours=2))["seconds"] == rep["seconds"]
+
+
+def test_wipe_report_counts_owners_once():
+    from launcherdb import wipes
+    assert wipes.owner(1, "X", "discord.gg/A", "https://www.big.gg/shop") == "big.gg"
+    assert wipes.owner(1, "X", "discord.gg/A", "https://steamcommunity.com/groups/x") == "discord.gg/a"
+    assert wipes.owner(1, "Rearmed EU4", None, None) == "name:rearmed" and wipes.owner(1, "EU 2x", None, None) == "id:1"
+
+    def row(own, share):
+        return {"owner": own, "before_avg": 10, "day1_avg": 10 * share, "before_share": 1, "day1_share": share,
+                "day3_share": None, "day7_share": None}
+    rows = [row("network", 10)] * 30 + [row(f"o{i}", 2) for i in range(11)]
+    assert wipes._line("Mon", rows) == ["Mon", 12, 41, 10, 20, 2, 2, 100, 0, None, None]
 
 
 def test_wipes_from_day_reset(conn, monkeypatch):

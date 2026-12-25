@@ -14,7 +14,9 @@ players we count in that game at the same checks, so weekends, holidays and the 
 pass for an effect of the wipe. A day counts once it is over and only if the server didn't wipe
 again before its end; the 72 hours before must be free of wipes too.
 
-The report compares groups of different servers, so "Thursday wipes do better" can also mean that
+In the report each owner counts once per group (the median of their wipes), so a network that wipes 30
+servers on Mondays can't decide what Mondays look like. Owner = same website, else same Discord, else the
+same distinctive word in the name. It still compares groups of different servers, so "Thursday wipes do better" can also mean that
 better servers wipe on Thursdays. Owner only (GET /v1/{game}/admin/wipes, and per server).
 """
 from __future__ import annotations
@@ -25,16 +27,18 @@ import logging
 import statistics
 import time
 from collections import defaultdict
+from urllib.parse import urlparse
 
 from . import config, db
 
 log = logging.getLogger(__name__)
 
-VERSION = "1"            # raise when the rules change: every result is worked out again
+VERSION = "2"            # raise when the rules change: every result is worked out again
 RECOUNT_DAYS = 9         # a wipe's row is final once its day 7 is over
 MIN_BEFORE, MIN_DAY = 12, 6      # checks needed in the 72 hours before / in a day
 MIN_PLAYERS = 5          # average before or on day 1, for a wipe to count in the report
-MIN_GROUP = 20
+MIN_GROUP = 20           # owners
+MIN_VALUES = 10          # owners behind any single figure
 CAP = 20.0               # a server going from none to many counts as 20x
 DAY_MAX, DAY_FROM = 30, 4        # a reset lands on day 30 or lower, from day 4 or higher, at most half
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -152,25 +156,45 @@ def _ratio(a: float | None, b: float | None) -> float | None:
     return CAP if b <= 0 else min(CAP, a / b)
 
 
-def _med(values) -> float | None:
-    v = [x for x in values if x is not None]
-    return round(statistics.median(v), 2) if v else None
+COLUMNS = ("group", "owners", "wipes", "players_before", "players_day1", "times_players", "times_share", "doubled_pct",
+           "fell_pct", "day3_of_day1", "day7_of_day1")
 
 
-COLUMNS = ("group", "wipes", "players_before", "players_day1", "times_players", "times_share", "doubled_pct",
-           "fell_pct", "day3_of_day1", "day7_of_day1", "day7_wipes")
+SHARED_SITES = ("battlemetrics.com", "steamcommunity.com", "youtube.com", "twitch.tv", "facebook.com", "discord.com",
+                "rustmaps.com", "x.com", "twitter.com", "tiktok.com", "instagram.com", "google.com", "linktr.ee")
+
+
+def owner(server_id: int, name: str | None, discord: str | None, website: str | None) -> str:
+    from .mod_report import brand_of
+    host = (urlparse(website).hostname or "").lower().removeprefix("www.") if website else ""
+    if host and not host.endswith(SHARED_SITES):
+        return host
+    if discord:
+        return discord.lower()
+    return f"name:{b}" if (b := brand_of(name)) else f"id:{server_id}"
+
+
+def _measures(r: dict) -> tuple:
+    return (r["before_avg"], r["day1_avg"], _ratio(r["day1_avg"], r["before_avg"]),
+            _ratio(r["day1_share"], r["before_share"]), _ratio(r["day3_share"], r["day1_share"]),
+            _ratio(r["day7_share"], r["day1_share"]))
 
 
 def _line(name: str, rows: list[dict]) -> list:
-    """Medians for one group. times_share: day 1 against before, by share of the game's players."""
-    share = [x for r in rows if (x := _ratio(r["day1_share"], r["before_share"])) is not None]
-    return [name, len(rows), _med(r["before_avg"] for r in rows), _med(r["day1_avg"] for r in rows),
-            _med(_ratio(r["day1_avg"], r["before_avg"]) for r in rows), _med(share),
-            round(100 * sum(x >= 2 for x in share) / len(share)) if share else None,
-            round(100 * sum(x < 1 for x in share) / len(share)) if share else None,
-            _med(_ratio(r["day3_share"], r["day1_share"]) for r in rows),
-            _med(_ratio(r["day7_share"], r["day1_share"]) for r in rows),
-            sum(r["day7_share"] is not None for r in rows)]
+    """Medians for one group, each owner counted once. times_share: day 1 against the days before, by
+    share of the game's players."""
+    by_owner = defaultdict(list)
+    for r in rows:
+        by_owner[r["owner"]].append(_measures(r))
+    cols = []
+    for k in range(6):
+        per = [statistics.median(v) for m in by_owner.values() if (v := [x[k] for x in m if x[k] is not None])]
+        cols.append(per if len(per) >= MIN_VALUES else [])
+    before, day1, times, share, d3, d7 = ([round(statistics.median(c), 2)] if c else [None] for c in cols)
+    s = cols[3]
+    return [name, len(by_owner), len(rows), *before, *day1, *times, *share,
+            round(100 * sum(x >= 2 for x in s) / len(s)) if s else None,
+            round(100 * sum(x < 1 for x in s) / len(s)) if s else None, *d3, *d7]
 
 
 def _gap(days: float | None) -> str:
@@ -181,8 +205,10 @@ def _gap(days: float | None) -> str:
 def report(conn) -> dict:
     from .gamehub import region
     with conn.cursor() as cur:
-        cur.execute(f"""SELECT r.*, s.tags, i.country FROM wipe_results r JOIN servers s ON s.id = r.server_id
-                        LEFT JOIN ip_info i ON i.ip = s.ip WHERE {_VISIBLE}""")
+        cur.execute(f"""SELECT r.*, s.tags, s.current_name, s.discord, i.country, d.website
+                        FROM wipe_results r JOIN servers s ON s.id = r.server_id
+                        LEFT JOIN ip_info i ON i.ip = s.ip LEFT JOIN rust_details d ON d.server_id = s.id
+                        WHERE {_VISIBLE}""")
         cols = [c.name for c in cur.description]
         rows = [dict(zip(cols, r)) for r in cur.fetchall()]
         cur.execute("SELECT source, count(*), count(wiped_at) FROM server_wipes GROUP BY 1 ORDER BY 1")
@@ -191,11 +217,12 @@ def report(conn) -> dict:
             and max(r["before_avg"], r["day1_avg"]) >= MIN_PLAYERS]
     groups: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
     for r in used:
+        r["owner"] = owner(r["server_id"], r["current_name"], r["discord"], r["website"])
         at = r["wiped_at"].astimezone(dt.timezone.utc)
         day = DAYS[at.weekday()]
         cadence = next((c for c in CADENCES if c in (r["tags"] or [])), "not stated")
         zone = region(r["country"], None) if r["country"] else None
-        zone = "eu" if zone == "eu" else "us" if zone in ("us-east", "us-west") else None
+        zone = "us" if zone in ("us-east", "us-west") else zone if zone in ("eu", None) else "other"
         b = r["before_avg"]
         groups["weekday"][day].append(r)
         groups["cadence"][cadence].append(r)
@@ -210,7 +237,7 @@ def report(conn) -> dict:
         "from": first.date().isoformat() if first else None, "known": known, "timed": len(rows), "used": len(used),
         "exact": sum(r["how"] == "exact" for r in used), "columns": COLUMNS, "all": _line("all", used),
         **{g: [_line(k, v) for k, v in sorted(d.items(), key=lambda x: (DAYS.index(x[0]) if x[0] in DAYS else 9, x[0]))
-               if len(v) >= MIN_GROUP] for g, d in groups.items()},
+               if len({r["owner"] for r in v}) >= MIN_GROUP] for g, d in groups.items()},
     }
 
 
