@@ -2789,3 +2789,61 @@ def test_host_turnover(conn, monkeypatch):
     assert again["total"] == rep["total"] and again["hosts"] == rep["hosts"]
     nxt = hosts.run_and_log(conn, now + dt.timedelta(days=1))              # the next day starts where it stopped
     assert nxt["days"] == ["2026-12-16", "2026-12-22"] and nxt["total"][6] == rep["total"][6]
+
+
+def test_update_versions(monkeypatch):
+    from launcherdb import config, updates as u
+    assert u.key("42.22") == u.key("42.22.0") < u.key("42.23.0") and u.key("42.23.0-RC4") is None
+    assert u.key("01.03.40") < u.key("01.03.50") and u.key("") is None and u.key("104.9") < u.key("104.13")
+    monkeypatch.setattr(config, "IS_PZ", True)
+    assert u.key("1.0.0.0") is None
+    d = [dt.date(2026, 12, i) for i in range(1, 6)]
+    found = u.find([(d[0], {(1,): 900, (9, 9): 2}), (d[1], {(1,): 890, (2,): 10}), (d[2], {(1,): 500, (2,): 500}),
+                    (d[3], {(2,): 990, (3,): 4}), (d[4], {(1,): 300, (2,): 700})])
+    assert found == [{"key": (2,), "start": d[1], "replaced": (1,), "from_start": False}]
+
+
+def test_game_updates(conn):
+    from launcherdb import current, updates
+    today = dt.date(2026, 12, 24)
+    at = dt.datetime.combine(today, dt.time(1), dt.timezone.utc)
+    start = dt.date(2026, 12, 18)
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO ip_info (ip, provider, provider_kind, looked_up_at) VALUES ('10.95.0.1', 'HostA', 'game_host', now())")
+        for i in range(40):     # 30 move on day 0 or 1, 6 stay behind, 4 go silent; the last 10 never have players
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, trust_score, version)
+                           VALUES ('dayz', '10.95.0.1', %s, now(), now(), 90, %s) RETURNING id""",
+                        (i + 1, "1.2" if i < 30 else "1.1"))
+            sid = cur.fetchone()[0]
+            for n in range(16):
+                day = dt.date(2026, 12, 8) + dt.timedelta(days=n)
+                if i >= 36 and day >= start:
+                    continue
+                new = i < 30 and day >= start + dt.timedelta(days=i % 2)
+                cur.execute("""INSERT INTO server_snapshots (server_id, date, version, players_peak, players_sum, checks, answered_checks)
+                               VALUES (%s, %s, %s, 5, %s, 12, 12)""", (sid, day, "1.2" if new else "1.1", 0 if 20 <= i < 30 else 60))
+            if i < 36:
+                cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
+                               VALUES (%s, %s, 5, 5, true)""", (sid, at))
+        for n in range(16):
+            day = dt.datetime(2026, 12, 8, 12, tzinfo=dt.timezone.utc) + dt.timedelta(days=n)
+            cur.execute("""INSERT INTO check_totals VALUES (%s, 'community', 'all', '', 40, 40, 30, %s, 0, 0, 0, 0)""",
+                        (day, 90 if day.date() >= start else 100))
+        for h, new in ((0, 0), (2, 6), (4, 20), (6, 33)):     # checks: first seen at +2 h
+            for version, servers in (("1.1", 36 - new), ("1.2", new)):
+                if servers:
+                    cur.execute("INSERT INTO version_checks VALUES (%s, %s, %s, 1, 1)",
+                                (dt.datetime(2026, 12, 18, 6, tzinfo=dt.timezone.utc) + dt.timedelta(hours=h), version, servers))
+    conn.commit()
+    current.refresh(conn, at)
+    rep = updates.run_and_log(conn, at)
+    assert rep is not None and len(rep["updates"]) == 1
+    up = rep["updates"][0]
+    assert (up["version"], up["replaced"], up["start"], up["active_servers"]) == ("1.2", "1.1", "2026-12-18", 30)
+    assert up["steps"]["day0"]["new"] == 33.3 and up["steps"]["day1"] == {
+        "new": 66.7, "older": 20.0, "silent": 13.3, "silent_usual": 0.0}
+    assert "day7" not in up["steps"] and up["hosts_day1"] == [["HostA", 30, 66.7, 13.3]]
+    assert up["players"] == {"days": 3, "after": 90, "week_before": 100, "change_pct": -10.0}
+    assert up["hours"] == {"first_seen": "2026-12-18T08:00+00:00", "to_50pct": 2.0, "to_80pct": 4.0, "to_90pct": 4.0}
+    assert updates._now(conn)[0][:2] == ["1.2", 30]
+    assert updates.run_and_log(conn, at + dt.timedelta(hours=2))["seconds"] == rep["seconds"]    # not worked out again

@@ -137,6 +137,8 @@ def test_history_stats_mods_and_rust(client):
     assert client.get("/v1/pz/mods", headers=H()).status_code != 404
     assert client.get("/v1/rust/admin/mod-usage", headers=H()).status_code in (401, 403, 404)
     assert client.get("/v1/dayz/admin/hosts").status_code == 401
+    assert client.get("/v1/dayz/admin/updates").status_code == 401
+    assert client.get("/v1/dayz/admin/updates", headers=H()).json()["checks"] == []
     r = client.get("/v1/dayz/admin/hosts", headers=H()).json()   # owner only
     assert r["summary"] is None and r["daily"] == [] and "ipinfo" in str(r["attribution"]).lower()
     assert client.get("/v1/dayz/admin/hosts", headers=H("ldb_wrong")).status_code in (401, 403)

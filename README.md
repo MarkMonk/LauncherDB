@@ -426,6 +426,12 @@ plus two other changes. Tables `host_daily`, `server_tenants` and `server_handov
 logged as `LAUNCHERDB_HOSTS`, daily counts at `GET /v1/{game}/admin/hosts`. Host names come from IPinfo
 Lite, so anything published from this needs their credit.
 
+**Game updates (`updates.py`).** `version_checks` keeps the versions running at every regular check, for
+good, from 25 Dec 2026; older updates come from the daily snapshots. For each update: how many active
+servers moved, stayed behind or stopped answering after 0, 1, 2, 3 and 7 days (with the usual share that
+stops answering for comparison), the same per hosting company, hours to 50/80/90%, and players against the
+week before. Logged as `LAUNCHERDB_UPDATES`, owner only at `GET /v1/{game}/admin/updates`.
+
 ### Moved servers (measured only)
 
 Servers are stored by IP and query port, so a move starts a new one. `moves.py` pairs addresses that

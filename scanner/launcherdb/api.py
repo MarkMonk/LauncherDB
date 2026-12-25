@@ -1125,6 +1125,19 @@ def host_turnover(request: Request, game: str, days: int = Query(30, ge=1, le=36
     return answer(request, build)
 
 
+@app.get("/v1/{game}/admin/updates", tags=["owner"])
+def game_updates(request: Request, game: str, days: int = Query(14, ge=1, le=90), key: Key = Depends(require_owner)):
+    """Game updates (updates.py): how fast servers moved, by hosting company, and servers and players after."""
+    g = _game(game)
+
+    def build():
+        rep = _one(g, "SELECT value FROM meta WHERE key = 'updates_report'")
+        return {"game": g, "summary": json.loads(rep["value"]) if rep else None, "attribution": ATTRIBUTION,
+                "checks": _rows(g, """SELECT * FROM version_checks WHERE checked_at > now() - make_interval(days => %s)
+                                      AND servers >= 5 ORDER BY checked_at DESC, servers DESC""", (days,))}
+    return answer(request, build)
+
+
 @app.get("/v1/dayz/admin/mod-hashes", tags=["owner"])
 def mod_hashes(request: Request, key: Key = Depends(require_owner)):
     """Does the hash servers report for a mod change when the mod updates? See mod_versions.py."""

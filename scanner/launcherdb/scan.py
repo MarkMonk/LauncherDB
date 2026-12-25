@@ -15,7 +15,7 @@ from . import (a2s, analysis, asa, busy, changes, config, conn_times, current, d
                dayz_tags, db, dzsa, farms, flat_counts, hosting, hosts, ip_farms, left_out,
                list_guard, maps, mod_report, mod_usage, mod_versions, mod_weekly, moves,
                name_counts, names, networks, playerlist, pz, rdap, restarts, rust_details, rust_tags, scum,
-               scum_master, sdtd, sdtd_list, steam, suspect_counts, totals, uptime)
+               scum_master, sdtd, sdtd_list, steam, suspect_counts, totals, updates, uptime)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -252,6 +252,7 @@ def after_check(conn, checked_at: dt.datetime) -> None:
     if moves.due(conn, checked_at):   # servers that changed address (moves.py); measured only
         moves.run(conn, checked_at)
     hosts.run_and_log(conn, checked_at)   # turnover per hosting company, once a day
+    updates.run_and_log(conn, checked_at)   # who has moved to a new game version
 
 
 def log_left_out(conn) -> None:

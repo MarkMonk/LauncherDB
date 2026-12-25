@@ -691,3 +691,13 @@ CREATE TABLE IF NOT EXISTS rust_performance (
     last_at       TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (server_id, date)
 );
+
+-- Versions running at each regular check: visible servers that answered (updates.py). Kept for good.
+CREATE TABLE IF NOT EXISTS version_checks (
+    checked_at   TIMESTAMPTZ NOT NULL,
+    version      TEXT        NOT NULL,           -- '' = not given
+    servers      INTEGER     NOT NULL,
+    with_players INTEGER     NOT NULL,
+    players      INTEGER     NOT NULL,
+    PRIMARY KEY (checked_at, version)
+);
