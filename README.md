@@ -48,6 +48,13 @@ What differs for Rust:
   game mode (`gm`), protocol and build, browser tags written out (wipe schedule, difficulty, PvE,
   modded, Oxide/Carbon, also from the compressed `^w^v...` form), and region. Stored in
   `servers.tags` as e.g. `weekly, vanilla, oxide, modded, EU, gm:vanilla`.
+- **Server details** (`rust_details.py`, from A2S_RULES; tested 25 Dec 2026, 97% of servers answer):
+  description, website, Discord, images, map page, world size and seed in `rust_details`, rewritten
+  only when they change; frame rate, objects, memory and uptime in `rust_performance`, one row per
+  server per day. Read for servers with players at every regular check and for all at the full scan.
+  Owners cap the frame rate, so compare a server with its own usual figure, never with another's.
+  `GET /v1/rust/servers/{id}` gives them as `details`; performance is owner only. Log:
+  `LAUNCHERDB_RUSTDETAILS`.
 - **Official servers** have no tag of their own, so they are recognised by Facepunch's naming
   (a name starting "Facepunch ...").
 - **Steam list splits**: no map split (most servers run "Procedural Map"); players, password,

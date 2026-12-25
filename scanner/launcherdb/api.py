@@ -816,10 +816,19 @@ def server(request: Request, game: str, server_id: int, key: Key = Depends(requi
                 WHERE sm.server_id = %s
                 ORDER BY sm.load_order""", (server_id, server_id))
             # outdated: the server runs an older version than the Workshop's (players may not be able to join)
+        if g == "rust":    # as the server describes itself: plain text and http(s) links, still unchecked
+            out["details"] = _one(g, """SELECT description, website, header_image, logo_image, map_url, world_size,
+                                             world_seed, mode_name, pve, changed_at
+                                      FROM rust_details WHERE server_id = %s""", (server_id,))
         out["names"] = _rows(g, """SELECT name, first_seen, last_seen FROM server_names WHERE server_id = %s
                                    ORDER BY last_seen DESC LIMIT 10""", (server_id,))
         if key.tier == "owner":
             out["owner"] = _owner_details(g, server_id)
+            if g == "rust":
+                out["owner"]["performance"] = _rows(g, """
+                    SELECT date, checks, fps_min, fps_max, round(fps_sum::numeric / checks, 1)::float AS fps_average,
+                           entities_max, memory_max_mb, uptime_s, last_at
+                    FROM rust_performance WHERE server_id = %s ORDER BY date DESC LIMIT 30""", (server_id,))
         out["attribution"] = ATTRIBUTION
         return out
     return answer(request, build)

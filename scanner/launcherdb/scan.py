@@ -14,7 +14,7 @@ import httpx
 from . import (a2s, analysis, asa, busy, changes, config, conn_times, current, dayz_rules,
                dayz_tags, db, dzsa, farms, flat_counts, hosting, hosts, ip_farms, left_out,
                list_guard, maps, mod_report, mod_usage, mod_versions, mod_weekly, moves,
-               name_counts, names, networks, playerlist, pz, rdap, restarts, rust_tags, scum,
+               name_counts, names, networks, playerlist, pz, rdap, restarts, rust_details, rust_tags, scum,
                scum_master, sdtd, sdtd_list, steam, suspect_counts, totals, uptime)
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,7 @@ class Result:
     mod_hashes: list[int] | None = None   # DayZ: per mod, as the server reports it (A2S only)
     dlcs: list[str] | None = None         # DayZ: DLC the server needs (A2S only)
     server_id: int | None = None   # set once stored (_write_results)
+    details: dict | None = None    # Rust: what its rules say (rust_details.parse)
     inflated: bool = False   # server known to inflate its own count (suspect_counts.py): use Steam's
 
     @property
@@ -122,7 +123,7 @@ async def _query_server(res: Result, want_rules: bool | str, players: str | None
     players by either count or claiming more than Steam lists (restart times and the fake
     check); None never. want_rules: True, False, or 'occupied' (DayZ mod lists of servers with
     players, every light check)."""
-    if res.farm or not (config.IS_DAYZ or config.WANTS_SETTINGS):   # DayZ mods, 7DTD settings
+    if res.farm or not (config.IS_DAYZ or config.IS_RUST or config.WANTS_SETTINGS):   # DayZ mods, 7DTD settings, Rust details
         want_rules = False
     s = res.listed
     if config.IS_SCUM:   # no A2S: everything comes with the master list
@@ -156,6 +157,9 @@ async def _query_server(res: Result, want_rules: bool | str, players: str | None
         return
     try:
         raw = await _retry(lambda: a2s.query_rules(s.ip, s.query_port, t), config.QUERY_RETRIES)
+        if config.IS_RUST:
+            res.details = rust_details.parse(sdtd.decode(raw))
+            return
         if config.WANTS_SETTINGS:
             res.settings = pz.decode(raw) if config.IS_PZ else sdtd.decode(raw)
             return
@@ -344,7 +348,8 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
             map_name = display_map(map_raw, map_original, name)
             name_info = names.parse(name, now.date()) if name else None
             if name_info is not None and not name_info.discord:   # website or description; Rust owners use the map name
-                link = getattr(tags, "discord", None) or names.discord(map_original)
+                link = (getattr(tags, "discord", None) or names.discord(map_original)
+                        or (r.details or {}).get("discord"))
                 name_info = dataclasses.replace(name_info, discord=link)
             born = getattr(tags, "born", None)
             if born and name_info is not None:   # Rust reports its last wipe exactly
@@ -357,6 +362,7 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
                 map_name=map_name, is_official=tags.official if tags else (False if config.WANTS_SETTINGS else None),
                 tags=tags.tags if tags else None,
                 name_info=name_info, wiped_at=born, settings=r.settings,
+                keep_discord=config.IS_RUST and r.details is None,   # its description wasn't read this time
             )
             r.server_id = sid
             r.inflated = sid in inflated
@@ -410,6 +416,8 @@ async def full_scan() -> None:
 
             dzsa_used = await _dzsa_pass(client, results)
             _write_results(conn, results, now, with_mods=config.IS_DAYZ)
+            if config.IS_RUST:
+                rust_details.store(conn, results, now)
             changes.record(conn, results, now)
             await uptime.after_regular(conn, results, now)
             _save_farms(conn, farm_map, samples, now)
@@ -480,7 +488,8 @@ async def light_check() -> None:
             listed_all, listed, farm_map, results, samples, hidden = await _list_servers(client)
             list_guard.check(conn, "light", len(listed))
             rules = "occupied" if config.IS_DAYZ and config.LIGHT_MOD_LISTS else False
-            await _paced(results + samples, lambda r: _query_server(r, want_rules=rules, players="occupied"),
+            want = "occupied" if config.IS_RUST else rules   # Rust: details of servers with players
+            await _paced(results + samples, lambda r: _query_server(r, want_rules=want, players="occupied"),
                          0 if config.LIST_ONLY else config.QUERY_RATE * 2, config.QUERY_CONCURRENCY)
             await name_counts.count(conn, hidden, now)   # hidden by name: counted, never shown
             answered = sum(1 for r in results if r.info)
@@ -492,6 +501,8 @@ async def light_check() -> None:
                          sum(1 for r in results if r.mods is not None),
                          sum(1 for r in results if r.mods is not None) - len(read))
             _write_results(conn, results, now, with_mods=bool(rules))
+            if config.IS_RUST:
+                rust_details.store(conn, results, now)
             changes.record(conn, results, now)
             await uptime.after_regular(conn, results, now)
             if rules:

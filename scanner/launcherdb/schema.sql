@@ -661,3 +661,33 @@ CREATE TABLE IF NOT EXISTS host_daily (
     moved_within INTEGER NOT NULL,
     PRIMARY KEY (date, host)
 );
+
+-- Rust: what servers publish in their rules (rust_details.py). Performance is one row per server per day.
+CREATE TABLE IF NOT EXISTS rust_details (
+    server_id    BIGINT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+    changed_at   TIMESTAMPTZ NOT NULL,
+    description  TEXT,
+    website      TEXT,                   -- http(s) only; a host's default site is left out
+    discord      TEXT,
+    header_image TEXT,
+    logo_image   TEXT,
+    map_url      TEXT,                   -- the map's page, usually rustmaps.com
+    world_size   INTEGER,
+    world_seed   BIGINT,
+    wipe_id      TEXT,
+    mode_name    TEXT,
+    pve          BOOLEAN
+);
+CREATE TABLE IF NOT EXISTS rust_performance (
+    server_id     BIGINT   NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    date          DATE     NOT NULL,     -- UTC
+    checks        SMALLINT NOT NULL,
+    fps_min       SMALLINT NOT NULL,     -- owners cap it: compare a server with itself only
+    fps_max       SMALLINT NOT NULL,
+    fps_sum       INTEGER  NOT NULL,
+    entities_max  INTEGER,
+    memory_max_mb INTEGER,
+    uptime_s      INTEGER,               -- at the last check; steps of 15 minutes
+    last_at       TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (server_id, date)
+);

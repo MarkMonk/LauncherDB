@@ -561,6 +561,20 @@ def test_rust_and_7dtd_launcher_feeds(client):
                            "modes": ["vanilla", "softcore", "modded"], "region": "EU", "queue": 12}
     assert plain["rust"]["teamLimit"] is None and plain["rust"]["gatherRate"] is None and plain["rust"]["modes"] == []
 
+    config.DB_SCHEMA = "rust"
+    c = db.connect()
+    with c.cursor() as cur:
+        cur.execute("INSERT INTO rust_details (server_id, changed_at, description, world_seed) VALUES (%s, now(), 'Hello', 7)",
+                    (ids["Big 2x | EU"],))
+        cur.execute("""INSERT INTO rust_performance VALUES (%s, '2026-12-14', 2, 30, 60, 90, 1000, 500, 900, now())""",
+                    (ids["Big 2x | EU"],))
+    c.commit(); c.close()
+    config.DB_SCHEMA = "public"
+    one = client.get(f"/v1/rust/servers/{ids['Big 2x | EU']}", headers=H()).json()
+    assert one["details"]["description"] == "Hello" and one["details"]["world_seed"] == 7
+    assert one["owner"]["performance"][0]["fps_average"] == 45 and "performance" not in one
+    assert client.get(f"/v1/rust/servers/{ids['Plain']}", headers=H()).json()["details"] is None
+
     doc = json.loads(client.get("/v1/servers?game=7dtd").content)
     undead, norules = doc["servers"]
     assert doc["game"] == "7dtd" and undead["difficulty"] == 3 and undead["pvpMode"] == "no_killing"

@@ -2070,6 +2070,45 @@ async def test_rust_rules_probe(conn, monkeypatch):
     assert "description_N" not in r["samples"]
 
 
+def test_rust_details(conn, monkeypatch):
+    from launcherdb import a2s, config, rust_details as rd, steam
+    from launcherdb.scan import Result, _write_results
+    d = rd.parse({"description_1": "at discord.gg/", "description_2": "Abc", "description_0": "<color=red>Hi</color>\\nJoin ",
+                  "url": "www.my-shop.gg/x", "headerimage": "javascript:alert(1)", "world.size": "42", "world.seed": "77",
+                  "level_url": "https://maps.rustmaps.com/291/x", "fps": "60", "uptime": "253676.48", "pve": "False"})
+    assert d["description"] == "Hi\nJoin at discord.gg/Abc" and d["discord"] == "discord.gg/Abc"
+    assert d["website"] == "https://www.my-shop.gg/x" and d["header_image"] is None and d["world_size"] is None
+    assert (d["world_seed"], d["uptime_s"], d["pve"]) == (77, 253676, False)
+    assert rd.parse({"url": "https://discord.gg/Q1"})["website"] is None
+    assert rd.parse({"url": "https://discord.gg/Q1"})["discord"] == "discord.gg/Q1"
+    assert rd.parse({"url": "https://shockbyte.com"})["website"] is None and rd.parse({"url": "1"})["website"] is None
+
+    monkeypatch.setattr(config, "IS_RUST", True)
+    now = dt.datetime(2026, 12, 14, 14, 0, tzinfo=dt.timezone.utc)
+
+    def check(details, hours):
+        s = steam.ListedServer("10.93.0.1", 28015, 28015, "1", "Rusty", "Procedural Map", "1", 5, 60, "")
+        i = a2s.ServerInfo("Rusty", "Procedural Map", "rust", "Rust", 0, 5, 60, 0, "d", "l", False, True, "1", game_port=28015)
+        r = Result(s, info=i, details=details)
+        at = now + dt.timedelta(hours=hours)
+        _write_results(conn, [r], at, with_mods=False)
+        rep = rd.store(conn, [r], at)
+        with conn.cursor() as cur:
+            cur.execute("SELECT discord FROM servers WHERE id = %s", (r.server_id,))
+            return rep, cur.fetchone()[0]
+    rep, link = check(d, 0)
+    assert (rep["read"], rep["changed"], rep["servers"], link) == (1, 1, 1, "discord.gg/Abc")
+    rep, link = check(d | {"fps": 20}, 2)
+    assert rep["changed"] == 0                                             # only the frame rate moved
+    rep, link = check(None, 4)
+    assert rep["read"] == 0 and link == "discord.gg/Abc"                   # empty server, not asked: link kept
+    rep, link = check(d | {"discord": None, "fps": 60}, 6)
+    assert link is None and rep["today"] == {"servers": 1, "with_3_checks": 1, "slowed_down": 1}
+    with conn.cursor() as cur:
+        cur.execute("SELECT checks, fps_min, fps_max, fps_sum FROM rust_performance")
+        assert cur.fetchall() == [(3, 20, 60, 140)]
+
+
 def test_connected_time_report(conn, monkeypatch):
     from launcherdb import config, conn_times, db
     from launcherdb.a2s import Player

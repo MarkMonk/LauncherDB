@@ -52,7 +52,7 @@ def finish_run(conn: psycopg.Connection, run_id: int, error: str | None = None, 
 
 def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id, name, map_, version,
                   now: dt.datetime, answered: bool, map_name=None, is_official=None, tags=None,
-                  name_info=None, wiped_at=None, settings=None) -> int:
+                  name_info=None, wiped_at=None, settings=None, keep_discord=False) -> int:
     """`name_info` is a names.NameInfo parsed from the current name (Discord invite, wipe).
     `wiped_at`: the exact last wipe, where the server reports it (Rust's born tag)."""
     ni = name_info
@@ -80,7 +80,8 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
             tags          = COALESCE(EXCLUDED.tags, servers.tags),
             -- a link from the description stays until the settings are read again (once a day)
             discord       = CASE WHEN EXCLUDED.discord IS NOT NULL THEN EXCLUDED.discord
-                                 WHEN %(has_name)s AND (servers.settings IS NULL OR EXCLUDED.settings IS NOT NULL)
+                                 WHEN %(has_name)s AND NOT %(keep_discord)s
+                                      AND (servers.settings IS NULL OR EXCLUDED.settings IS NOT NULL)
                                  THEN NULL ELSE servers.discord END,
             wipe_date     = CASE WHEN EXCLUDED.wipe_date IS NULL THEN servers.wipe_date
                                  ELSE GREATEST(EXCLUDED.wipe_date, servers.wipe_date) END,
@@ -95,7 +96,7 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
         {"game": game, "ip": ip, "qp": query_port, "gp": game_port, "sid": steam_id, "name": name,
          "map": map_, "ver": version, "now": now, "ans": answered,
          "map_name": map_name, "official": is_official, "tags": tags or None,
-         "has_name": bool(name) and ni is not None,
+         "has_name": bool(name) and ni is not None, "keep_discord": keep_discord,
          "discord": ni.discord if ni else None, "wipe": ni.wipe_date if ni else None,
          "fresh": bool(ni and ni.fresh_claim), "wiped_at": wiped_at,
          "settings": Jsonb(settings) if settings else None},
