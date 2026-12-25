@@ -2798,9 +2798,9 @@ def test_update_versions(monkeypatch):
     monkeypatch.setattr(config, "IS_PZ", True)
     assert u.key("1.0.0.0") is None
     d = [dt.date(2026, 12, i) for i in range(1, 6)]
-    found = u.find([(d[0], {(1,): 900, (9, 9): 2}), (d[1], {(1,): 890, (2,): 10}), (d[2], {(1,): 500, (2,): 500}),
+    found = u.find([(d[0], {(1,): 900, (9, 9): 2}), (d[1], {(1,): 890, (2,): 10}), (d[2], {(1,): 840, (2,): 60}),
                     (d[3], {(2,): 990, (3,): 4}), (d[4], {(1,): 300, (2,): 700})])
-    assert found == [{"key": (2,), "start": d[1], "replaced": (1,), "from_start": False}]
+    assert found == [{"key": (2,), "start": d[2], "replaced": (1,), "from_start": False}]
 
 
 def test_game_updates(conn):

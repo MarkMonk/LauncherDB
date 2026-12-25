@@ -4,7 +4,8 @@ version_checks keeps one row per version per regular check (visible servers that
 from 25 Dec 2026. Older updates are read from server_snapshots, which has each server's version by day.
 
 An update is a version newer than any before it that reaches REACH of the answering servers; it starts
-at the first check (or day) where FIRST_SHARE of them, at least FIRST_MIN, run it. Release candidates
+at the first check (or day) where FIRST_SHARE of them, at least FIRST_MIN, run it: Rust has some 20 test
+servers (0.3%) on the next version a week or more before everyone else. Release candidates
 and unreadable versions don't count. Running a newer version still counts as having updated.
 
 Followed per update, for servers that had players in the week before it:
@@ -32,9 +33,9 @@ from . import config, db
 
 log = logging.getLogger(__name__)
 
-VERSION = "1"            # raise when the rules change: the report is worked out again
+VERSION = "2"            # raise when the rules change: the report is worked out again
 REACH = 0.10
-FIRST_SHARE, FIRST_MIN = 0.005, 5
+FIRST_SHARE, FIRST_MIN = 0.05, 5
 STEPS = (0, 1, 2, 3, 7)
 HOST_MIN = 20
 _NUMS = re.compile(r"^\d+(?:\.\d+)*$")
