@@ -10,11 +10,15 @@ dsc.gg is a separate short-link service: its link is followed once (no redirect)
 invite code. Runs with the history imports (every 4 hours), at most MAX_PER_RUN lookups a run,
 DELAY seconds apart, busiest servers first; a Discord 429 is waited out once (if short), otherwise
 the run stops. Communities are refreshed every REFRESH_DAYS, dead invites every DEAD_DAYS.
+
+discord_invites holds the latest reading for each link; discord_history keeps every reading, once per
+community per day, for growth over time. LAUNCHERDB_DISCORD sums it up after each run.
 """
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import logging
 import re
 
@@ -78,6 +82,14 @@ def _save(conn, link: str, now: dt.datetime, status: str, code: str | None = Non
             (link, code, g.get("id"), (g.get("name") or None) and g["name"][:100],
              (data or {}).get("approximate_member_count"), (data or {}).get("approximate_presence_count"),
              status, now))
+        members = (data or {}).get("approximate_member_count")
+        if status == "ok" and g.get("id") and members is not None:
+            cur.execute(
+                """INSERT INTO discord_history (guild_id, date, members, online, checked_at)
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (guild_id, date) DO UPDATE SET members = EXCLUDED.members,
+                     online = EXCLUDED.online, checked_at = EXCLUDED.checked_at""",
+                (g["id"], now.astimezone(dt.timezone.utc).date(), members, data.get("approximate_presence_count"), now))
     conn.commit()
 
 
@@ -132,7 +144,28 @@ async def backfill(conn, client: httpx.AsyncClient, now: dt.datetime | None = No
             conn.rollback()
             _save(conn, link, now, "error")
             out["errors"] += 1
+    try:
+        log.info("LAUNCHERDB_DISCORD %s", json.dumps(history_summary(conn), separators=(",", ":")))
+    except Exception:
+        conn.rollback()
+        log.exception("Discord history summary failed")
     return out
+
+
+def history_summary(conn) -> dict:
+    """How much history there is, and how communities changed between their first and last reading."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            WITH g AS (SELECT guild_id, count(*) AS n,
+                              (array_agg(members ORDER BY date))[1] AS first,
+                              (array_agg(members ORDER BY date DESC))[1] AS last
+                       FROM discord_history GROUP BY guild_id)
+            SELECT count(*), coalesce(sum(n), 0)::int, count(*) FILTER (WHERE n > 1),
+                   count(*) FILTER (WHERE last > first), count(*) FILTER (WHERE last < first),
+                   (SELECT min(date)::text FROM discord_history), (SELECT max(date)::text FROM discord_history)
+            FROM g""")
+        r = cur.fetchone()
+    return dict(zip(("communities", "readings", "with_history", "grew", "shrank", "from", "to"), r))
 
 
 def pending(conn) -> bool:

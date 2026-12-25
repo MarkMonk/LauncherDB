@@ -250,7 +250,8 @@ sharing a Discord, or an IP or brand word plus most of their less common mods). 
 **Discord communities (`discord_invites.py`).** Invite links in server names are looked up with
 Discord's public invite endpoint (name, approximate members and online) alongside the history
 imports: at most 300 a run, 1.5 s apart, busiest servers first, refreshed every 3 days (dead
-invites every 14). `dsc.gg` short links are followed once to the real invite. The feed's `discord`
+invites every 14). Every reading is kept in `discord_history` (one a day per community, from 25 Dec
+2026), logged as `LAUNCHERDB_DISCORD`. `dsc.gg` short links are followed once to the real invite. The feed's `discord`
 gains `name`, `members` and `online`; dead invites are dropped from it.
 
 **Write churn.** Workshop details are fetched for busy mods every check, but the `mods` row is

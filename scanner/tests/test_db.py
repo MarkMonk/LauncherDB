@@ -1334,6 +1334,22 @@ async def test_discord_invites_lookup(conn, monkeypatch):
     assert rows == [("discord.gg/Busy1", "Busy1", "Guild Busy1", 1200, 300, "ok"),
                     ("discord.gg/Gone", "Gone", None, None, None, "invalid"),
                     ("dsc.gg/short", "Real99", "Guild Real99", 1200, 300, "ok")]
+    with conn.cursor() as cur:
+        cur.execute("SELECT guild_id, date::text, members, online FROM discord_history")
+        assert cur.fetchall() == [("1", "2026-12-14", 1200, 300)]                    # two links, one community
+    discord_invites._save(conn, "discord.gg/Busy1", now + dt.timedelta(days=3), "ok", "Busy1",
+                          {"guild": {"id": "1", "name": "G"}, "approximate_member_count": 1250})
+    discord_invites._save(conn, "discord.gg/Busy1", now + dt.timedelta(days=6), "invalid", "Busy1")   # adds nothing
+    assert discord_invites.history_summary(conn) == {
+        "communities": 1, "readings": 2, "with_history": 1, "grew": 1, "shrank": 0,
+        "from": "2026-12-14", "to": "2026-12-17"}
+    with conn.cursor() as cur:                                                       # back to one reading
+        cur.execute("DELETE FROM discord_history")
+        cur.execute("UPDATE discord_invites SET status = 'ok', checked_at = %s WHERE code = 'Busy1'", (now,))
+    conn.commit()
+    from launcherdb import db
+    db.init_schema(conn)                                                             # start-up keeps what we had
+    assert discord_invites.history_summary(conn)["readings"] == 1
     assert discord_invites._due(conn, now) == []                                    # all fresh
     assert len(discord_invites._due(conn, now + dt.timedelta(days=4))) == 2          # ok ones refresh
     assert discord_invites.code_of("Discord.com/invite/AbC-1") == "AbC-1"

@@ -509,6 +509,23 @@ CREATE TABLE IF NOT EXISTS discord_invites (
     checked_at TIMESTAMPTZ NOT NULL
 );
 
+-- Every reading of a community's size, kept for good: one row per community per day it was looked up
+-- (the day's last reading). Starts from the readings discord_invites held on 25 Dec 2026.
+CREATE TABLE IF NOT EXISTS discord_history (
+    guild_id   TEXT        NOT NULL,
+    date       DATE        NOT NULL,      -- UTC
+    members    INTEGER     NOT NULL,      -- approximate, from Discord
+    online     INTEGER,                   -- approximate; swings with the time of day (checked_at)
+    checked_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (guild_id, date)
+);
+INSERT INTO discord_history (guild_id, date, members, online, checked_at)
+SELECT DISTINCT ON (guild_id, (checked_at AT TIME ZONE 'UTC')::date)
+       guild_id, (checked_at AT TIME ZONE 'UTC')::date, members, online, checked_at
+FROM discord_invites WHERE status = 'ok' AND guild_id IS NOT NULL AND members IS NOT NULL
+ORDER BY guild_id, (checked_at AT TIME ZONE 'UTC')::date, checked_at DESC
+ON CONFLICT DO NOTHING;
+
 -- Keys in stored run errors (an HTTP error's URL carried the Steam key, Dec 2026); redact.py masks new ones.
 UPDATE scan_runs SET error = regexp_replace(error, '((?:api_?key|key|access_token|token|password|secret)=)[^&\s''"<>]+', '\1***', 'gi')
 WHERE error ~* '(key|token|password|secret)=[^*]';
