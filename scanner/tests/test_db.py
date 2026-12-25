@@ -2950,3 +2950,53 @@ def test_wipe_time_is_kept(conn):
                                    name_info=names.NameInfo(wipe_date=born.date(), wipe_source=source))
         cur.execute("SELECT source, wiped_at FROM server_wipes WHERE server_id = %s", (sid,))
         assert cur.fetchall() == [("born", born)]
+
+
+def test_idle_players_count_at_steams_figure(conn, monkeypatch):
+    from launcherdb import analysis, config, suspect_counts
+    monkeypatch.setattr(config, "IS_RUST", True)
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    day = 86400
+    ids = {}
+
+    def checks(cur, name, own, steam, median, n=10, start=1):
+        for h in range(start, start + n):
+            cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, max_players, online,
+                                                      list_count, list_median, list_verdict)
+                           VALUES (%s, %s, %s, %s, 200, true, %s, %s, 'confirmed')
+                           ON CONFLICT (server_id, checked_at) DO UPDATE SET steam_players = EXCLUDED.steam_players""",
+                        (ids[name], now - dt.timedelta(hours=h), steam, own, own, median))
+    with conn.cursor() as cur:
+        for i, (name, own, steam, median, n) in enumerate((
+                ("idle", 100, 10, 2 * day, 10), ("facepunch", 100, 10, 2 * day, 10), ("quick faces", 100, 10, 3600, 10),
+                ("steam agrees", 100, 95, 2 * day, 10), ("too few checks", 100, 10, 2 * day, 4))):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, last_answered, current_name, is_official)
+                           VALUES ('dayz', '10.98.0.1', %s, %s, %s, %s, %s, %s) RETURNING id""",
+                        (i + 1, now - dt.timedelta(days=9), now, now, name, name == "facepunch"))
+            ids[name] = cur.fetchone()[0]
+            checks(cur, name, own, steam, median, n)
+    conn.commit()
+
+    def trust():
+        analysis.run(conn, now)
+        with conn.cursor() as cur:
+            cur.execute("SELECT trust_score, trust_reasons::text FROM servers WHERE id = %s", (ids["idle"],))
+            return cur.fetchone()
+    before = trust()
+    r = suspect_counts.apply(conn, now)
+    assert (r["counted_at_steam"], r["newly_marked"], r["checks_recounted"]) == (1, 1, 10)
+    with conn.cursor() as cur:
+        assert suspect_counts.flagged(cur) == {ids["idle"]}
+        cur.execute("SELECT DISTINCT list_verdict FROM player_checks WHERE server_id = %s", (ids["idle"],))
+        assert cur.fetchall() == [("inflated",)]
+    assert trust() == before and "inflated" not in before[1]          # same score, still visible
+
+    with conn.cursor() as cur:            # a little over the line: kept, so it doesn't flip back and forth
+        cur.execute("UPDATE player_checks SET steam_players = 35 WHERE server_id = ANY(%s)", ([ids["idle"], ids["too few checks"]],))
+    assert suspect_counts.apply(conn, now)["unmarked"] == 0
+    with conn.cursor() as cur:            # clearly past it: counts normally again
+        cur.execute("UPDATE player_checks SET steam_players = 60 WHERE server_id = %s", (ids["idle"],))
+    assert suspect_counts.apply(conn, now)["unmarked"] == 1
+    with conn.cursor() as cur:
+        cur.execute("SELECT inflated_count, inflated_why FROM servers WHERE id = %s", (ids["idle"],))
+        assert cur.fetchone() == (False, None)

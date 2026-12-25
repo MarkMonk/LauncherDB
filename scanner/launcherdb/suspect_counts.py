@@ -21,12 +21,19 @@ way when it is flagged. Nothing is hidden. Checked after every analysis: a serve
 showing both signs is unmarked, and its next checks count normally again. On the day it was added
 this matched exactly the 19 servers on 185.125.216.184.
 
+Rust, since 25 Dec 2026: servers whose players are mostly missing from Steam and have been connected for
+days (conn_times.idle) are counted at Steam's figure the same way, with inflated_why 'idle' instead of
+'queue'. Their last IDLE_WINDOW_DAYS are re-marked, and their trust score isn't touched.
+
 Owners: GET /v1/{game}/admin/suspect-counts. A compact version rides in every status line.
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
+
+from . import config, conn_times
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +44,7 @@ STEAM_SHARE = 0.3
 STEAM_ZERO_SHARE = 0.8
 QUEUE_SHARE = 0.8
 MIN_QUEUE = 5
+IDLE_WINDOW_DAYS = 3     # as far back as connected times are looked at
 BUSY_WINDOW_DAYS = 14   # busy.py's window: re-mark that much history when a server is flagged
 
 _SQL = """
@@ -130,25 +138,37 @@ def flagged(cur) -> set[int]:
 
 
 def apply(conn, now: dt.datetime | None = None) -> dict:
-    """Mark servers showing both signs, unmark the rest; re-mark a newly marked server's checks."""
+    """Mark servers showing both signs (and Rust's idle ones), unmark the rest; re-mark a newly marked
+    server's checks."""
     now = now or dt.datetime.now(dt.timezone.utc)
     with conn.cursor() as cur:
-        rows = find(cur, now)
-        both = {r["id"] for r in rows if r["own_over_steam"] and r["queue_equals_players"]}
+        why = {}
+        idle = conn_times.idle(cur, now) if config.IS_RUST else []
+        why.update((r["id"], "idle") for r in idle)
+        why.update((r["id"], "queue") for r in find(cur, now) if r["own_over_steam"] and r["queue_equals_players"])
         before = flagged(cur)
-        new, gone = sorted(both - before), sorted(before - both)
+        new, gone = sorted(set(why) - before), sorted(before - set(why))
         rechecked = 0
-        if new:
-            cur.execute("UPDATE servers SET inflated_count = true WHERE id = ANY(%s)", (new,))
+        for reason, days in (("queue", BUSY_WINDOW_DAYS), ("idle", IDLE_WINDOW_DAYS)):
+            ids = [i for i in why if why[i] == reason]
+            cur.execute("""UPDATE servers SET inflated_count = true, inflated_why = %s
+                           WHERE id = ANY(%s) AND (NOT coalesce(inflated_count, false) OR inflated_why IS DISTINCT FROM %s)""",
+                        (reason, ids, reason))
             cur.execute("""UPDATE player_checks SET list_verdict = 'inflated'
                            WHERE server_id = ANY(%s) AND list_verdict = 'confirmed'
-                             AND checked_at > %s - make_interval(days => %s)""", (new, now, BUSY_WINDOW_DAYS))
-            rechecked = cur.rowcount
+                             AND checked_at > %s - make_interval(days => %s)""",
+                        ([i for i in new if why[i] == reason], now, days))
+            rechecked += cur.rowcount
         if gone:
-            cur.execute("UPDATE servers SET inflated_count = false WHERE id = ANY(%s)", (gone,))
+            cur.execute("UPDATE servers SET inflated_count = false, inflated_why = NULL WHERE id = ANY(%s)", (gone,))
     conn.commit()
-    out = {"counted_at_steam": len(both), "newly_marked": len(new), "unmarked": len(gone),
+    out = {"counted_at_steam": len(why), "newly_marked": len(new), "unmarked": len(gone),
            "checks_recounted": rechecked}
     if new or gone:
         log.info("Inflated player counts: %s", out)
+    if config.IS_RUST:   # [address, own count, Steam's, typical hours connected]
+        log.info("LAUNCHERDB_IDLE_RUST %s", json.dumps(out | {
+            "own": round(sum(r["own"] for r in idle)), "steam": round(sum(r["steam"] for r in idle)),
+            "servers": [[r["address"], round(r["own"]), round(r["steam"]), round(r["typical_h"], 1)] for r in idle[:60]]},
+            separators=(",", ":")))
     return out

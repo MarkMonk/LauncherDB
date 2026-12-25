@@ -727,3 +727,7 @@ CREATE TABLE IF NOT EXISTS wipe_results (        -- players around each timed wi
     day7_share      REAL,
     PRIMARY KEY (server_id, wiped_at)
 );
+
+-- Why inflated_count is set: 'queue' (both signs) or 'idle' (Rust: conn_times.idle; trust isn't touched).
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS inflated_why TEXT;
+UPDATE servers SET inflated_why = 'queue' WHERE inflated_count AND inflated_why IS NULL;

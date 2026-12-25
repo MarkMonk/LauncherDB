@@ -195,7 +195,10 @@ list at `GET /v1/{game}/admin/suspect-counts`, and a compact version (counts and
 is in every status line. Rule since 18 Dec 2026: a server showing **both** signs is marked
 `inflated_count` and counted at Steam's figure everywhere (its checks are stored with
 `list_verdict = 'inflated'`, and its last 14 days are re-marked). Nothing is hidden, and a server
-that stops showing both signs counts normally again.
+that stops showing both signs counts normally again. On Rust, since 25 Dec 2026, so is a server where
+Steam shows under 30% of the players and the typical player has been connected for over 24 hours
+(`conn_times.py`): counted at Steam's figure, still visible, trust score untouched, never Facepunch's own.
+Log: `LAUNCHERDB_IDLE_RUST`.
 
 **Project Zomboid (`pz.py`, schema `pz`, service `scanner-pz`).** Steam lists 17,000+ Project
 Zomboid servers, nearly all friends' games tagged `hidden` or `hosted` (run from a player's own
@@ -377,7 +380,7 @@ over the day (`analysis.counts_close`).
 Rust lists with bots do advance, so the DayZ rule doesn't fit. Since 22 Dec 2026 each Rust check
 stores the list's median connected time (`player_checks.list_median`, seconds; no names) and logs
 `LAUNCHERDB_CONNTIME_RUST`: that figure on servers Steam agrees with against servers it doesn't
-back, and how many of each lie above 3/6/12/24/48 hours (`conn_times.py`). No count changes.
+back, and how many of each lie above 3/6/12/24/48 hours (`conn_times.py`).
 
 ### Excluded servers
 

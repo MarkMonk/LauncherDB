@@ -387,7 +387,8 @@ day AS (
            sum(a2s_players)   FILTER (WHERE online AND a2s_players IS NOT NULL AND steam_players IS NOT NULL) AS own_sum,
            sum(steam_players) FILTER (WHERE online AND a2s_players IS NOT NULL AND steam_players IS NOT NULL) AS steam_sum,
            count(*) FILTER (WHERE list_verdict = 'fake')      AS list_fake,
-           count(*) FILTER (WHERE list_verdict = 'confirmed') AS list_confirmed
+           count(*) FILTER (WHERE list_verdict = 'confirmed') AS list_confirmed,
+           count(*) FILTER (WHERE list_verdict = 'inflated')  AS list_inflated
     FROM player_checks WHERE checked_at > %(now)s - interval '24 hours'
     GROUP BY server_id
 ),
@@ -407,7 +408,10 @@ SELECT a.id, host(a.ip), a.query_port, a.steam_id, coalesce(a.current_name, ''),
        coalesce(d.checks, 0), coalesce(d.answered, 0), coalesce(d.inflated, 0), d.peak,
        coalesce(w.checks, 0), coalesce(w.answered, 0), coalesce(w.days, 0),
        coalesce(m.mods, '{}'), coalesce(d.steam_higher, 0),
-       coalesce(d.list_fake, 0), coalesce(d.list_confirmed, 0), ii.asn,
+       coalesce(d.list_fake, 0),
+       -- idle players (Rust): counted at Steam's figure, but the list does back the claim, so no trust is lost
+       coalesce(d.list_confirmed, 0) + CASE WHEN a.inflated_why = 'idle' THEN
+                                            coalesce(d.list_inflated, 0) ELSE 0 END, ii.asn,
        coalesce(d.own_sum, 0), coalesce(d.steam_sum, 0)
 FROM active a
 LEFT JOIN ip_info ii ON ii.ip = a.ip
