@@ -1356,6 +1356,32 @@ async def test_discord_invites_lookup(conn, monkeypatch):
     assert discord_invites.code_of("dsc.gg/x") is None
 
 
+def test_discord_link_sources(conn):
+    """A link in the description survives checks that don't read it; one in the map name counts."""
+    from launcherdb import a2s, db, names, steam
+    from launcherdb.scan import Result, _write_results
+    now = dt.datetime(2026, 12, 14, 14, 0, tzinfo=dt.timezone.utc)
+
+    def link(settings, found, name="Plain name", minutes=0):
+        ni = names.NameInfo(discord=found)
+        with conn.cursor() as cur:
+            sid = db.upsert_server(cur, "dayz", "10.9.0.1", 27016, None, None, name, "m", "1",
+                                   now + dt.timedelta(minutes=minutes), True, name_info=ni, settings=settings)
+            cur.execute("SELECT discord FROM servers WHERE id = %s", (sid,))
+            return cur.fetchone()[0]
+    assert link({"d": "x"}, "discord.gg/abc") == "discord.gg/abc"      # daily scan, from the description
+    assert link(None, None) == "discord.gg/abc"                        # regular check: not read, so kept
+    assert link(None, "discord.gg/new") == "discord.gg/new"            # a link in the name wins
+    assert link({"d": "y"}, None) is None                              # read again and gone
+    conn.commit()
+    listed = steam.ListedServer("10.9.0.2", 27016, 2302, "1", "Atlas", "discord.gg/AtlasRust", "1", 5, 60, "")
+    info = a2s.ServerInfo("Atlas", "discord.gg/AtlasRust", "d", "D", 0, 5, 60, 0, "d", "l", False, True, "1", game_port=2302)
+    _write_results(conn, [Result(listed, info=info)], now, with_mods=False)
+    with conn.cursor() as cur:
+        cur.execute("SELECT discord FROM servers WHERE ip = '10.9.0.2'")
+        assert cur.fetchone()[0] == "discord.gg/AtlasRust"
+
+
 def test_mod_report_networks_and_brands():
     from launcherdb import mod_report as mr
     assert mr.brand_of("Rearmed EU4 | Solo Duo Trio") == "rearmed"

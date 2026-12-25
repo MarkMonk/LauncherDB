@@ -343,8 +343,9 @@ def _write_results(conn, results: list[Result], now: dt.datetime, with_mods: boo
             map_raw = map_original.lower()
             map_name = display_map(map_raw, map_original, name)
             name_info = names.parse(name, now.date()) if name else None
-            if name_info is not None and getattr(tags, "discord", None) and not name_info.discord:
-                name_info = dataclasses.replace(name_info, discord=tags.discord)   # 7DTD website link
+            if name_info is not None and not name_info.discord:   # website or description; Rust owners use the map name
+                link = getattr(tags, "discord", None) or names.discord(map_original)
+                name_info = dataclasses.replace(name_info, discord=link)
             born = getattr(tags, "born", None)
             if born and name_info is not None:   # Rust reports its last wipe exactly
                 name_info = dataclasses.replace(name_info, wipe_date=born.date(), wipe_source="born",

@@ -78,7 +78,10 @@ def upsert_server(cur, game: str, ip: str, query_port: int, game_port, steam_id,
             map_name      = COALESCE(EXCLUDED.map_name, servers.map_name),
             is_official   = COALESCE(EXCLUDED.is_official, servers.is_official),
             tags          = COALESCE(EXCLUDED.tags, servers.tags),
-            discord       = CASE WHEN %(has_name)s THEN EXCLUDED.discord ELSE servers.discord END,
+            -- a link from the description stays until the settings are read again (once a day)
+            discord       = CASE WHEN EXCLUDED.discord IS NOT NULL THEN EXCLUDED.discord
+                                 WHEN %(has_name)s AND (servers.settings IS NULL OR EXCLUDED.settings IS NOT NULL)
+                                 THEN NULL ELSE servers.discord END,
             wipe_date     = CASE WHEN EXCLUDED.wipe_date IS NULL THEN servers.wipe_date
                                  ELSE GREATEST(EXCLUDED.wipe_date, servers.wipe_date) END,
             fresh_wipe_since = CASE WHEN NOT %(has_name)s THEN servers.fresh_wipe_since

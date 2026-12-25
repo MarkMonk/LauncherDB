@@ -247,7 +247,8 @@ often run out of date; and which mods go with busy servers, counting each networ
 sharing a Discord, or an IP or brand word plus most of their less common mods). Logged as
 `LAUNCHERDB_MODREPORT`; owners read it at `GET /v1/dayz/admin/mod-report`. Patterns, not causes.
 
-**Discord communities (`discord_invites.py`).** Invite links in server names are looked up with
+**Discord communities (`discord_invites.py`).** Invite links in server names, map names (common on
+Rust) and descriptions (7 Days to Die, Zomboid, SCUM) are looked up with
 Discord's public invite endpoint (name, approximate members and online) alongside the history
 imports: at most 300 a run, 1.5 s apart, busiest servers first, refreshed every 3 days (dead
 invites every 14). Every reading is kept in `discord_history` (one a day per community, from 25 Dec
