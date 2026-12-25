@@ -229,6 +229,9 @@ def serve() -> None:
         from . import probe_lists
         sched.add_job(probe_lists.run_once, "date", id="probe-playerlists",
                       run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3))
+        from . import probe_rust_rules   # one-off: what Rust servers publish in their rules
+        sched.add_job(probe_rust_rules.run_once, "date", id="probe-rust-rules",
+                      run_date=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2, seconds=30))
     if config.IS_DAYZ:   # one-off: how Steam lists Conan Exiles (probe_conan.py); does nothing once done
         from . import probe_conan
         sched.add_job(probe_conan.run_once, "date", id="probe-conan",

@@ -1,6 +1,7 @@
 import asyncio
 """Database round trip. Runs only when TEST_DATABASE_URL points at an empty test database."""
 import datetime as dt
+from collections import Counter
 import sys
 import os
 
@@ -2034,6 +2035,39 @@ async def test_suspect_list_probe(conn, monkeypatch):
     assert rep["groups"]["control"]["answered_twice"] == 1
     assert rep["groups"]["single"]["answered"] == 0
     assert len(rep["per_server"]) == 3 and "secretname" not in json.dumps(rep)
+
+
+@pytest.mark.asyncio
+async def test_rust_rules_probe(conn, monkeypatch):
+    import json
+    from launcherdb import a2s, probe_rust_rules as p
+    with conn.cursor() as cur:
+        for ip, players in (("10.92.0.1", 300), ("10.92.0.2", 5), ("10.92.0.3", 0)):
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen)
+                           VALUES ('rust', %s, 1, now(), now()) RETURNING id""", (ip,))
+            cur.execute("""INSERT INTO server_current (server_id, checked_at, ip, query_port, online, players)
+                           VALUES (%s, now(), %s, 1, true, %s)""", (cur.fetchone()[0], ip, players))
+    conn.commit()
+    asked = Counter()
+
+    async def rules(ip, port, timeout=2.5):
+        asked[ip] += 1
+        if ip == "10.92.0.3":
+            raise TimeoutError
+        up = b"1000" if asked[ip] == 1 else b"1180"
+        return [(b"fps", b"60"), (b"fps_avg", b"58.5"), (b"uptime", up), (b"url", b"https://www.shop.example/x"),
+                (b"description_1", b".gg/abc"), (b"description_0", b"Join discord")]
+    monkeypatch.setattr(a2s, "query_rules", rules)
+    monkeypatch.setattr(p, "GAP", 0)
+    monkeypatch.setattr(p, "SIZES", {"busiest": 1, "with_players": 5, "empty": 5})
+    r = await p.run(conn)
+    json.dumps(r)
+    g = r["groups"]
+    assert [g[k]["asked"] for k in g] == [1, 1, 1] and g["empty"]["errors"] == {"TimeoutError": 1}
+    assert g["busiest"]["discord_new"] == 1 and g["busiest"]["numbers"]["fps_avg"]["median"] == 58.5
+    assert r["change_between_rounds"]["uptime"]["median"] == 180
+    assert r["website_hosts"] == [("shop.example", 2)] and "description_N" in dict(r["keys"])
+    assert "description_N" not in r["samples"]
 
 
 def test_connected_time_report(conn, monkeypatch):
