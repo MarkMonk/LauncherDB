@@ -827,7 +827,8 @@ def server(request: Request, game: str, server_id: int, key: Key = Depends(requi
             if g == "rust":
                 out["owner"]["performance"] = _rows(g, """
                     SELECT date, checks, fps_min, fps_max, round(fps_sum::numeric / checks, 1)::float AS fps_average,
-                           entities_max, memory_max_mb, uptime_s, last_at
+                           entities_max, memory_max_mb, uptime_s, last_at,
+                           list_checks, list_players, list_over, list_over_checks
                     FROM rust_performance WHERE server_id = %s ORDER BY date DESC LIMIT 30""", (server_id,))
         out["attribution"] = ATTRIBUTION
         return out

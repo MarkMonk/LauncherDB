@@ -380,7 +380,8 @@ over the day (`analysis.counts_close`).
 Rust lists with bots do advance, so the DayZ rule doesn't fit. Since 22 Dec 2026 each Rust check
 stores the list's median connected time (`player_checks.list_median`, seconds; no names) and logs
 `LAUNCHERDB_CONNTIME_RUST`: that figure on servers Steam agrees with against servers it doesn't
-back, and how many of each lie above 3/6/12/24/48 hours (`conn_times.py`).
+back, and how many of each lie above 3/6/12/24/48 hours (`conn_times.py`). Since 26 Dec 2026 its `uptime` part compares each list with how long the server has
+been up: players connected for longer than that can't be real. Measured only.
 
 ### Excluded servers
 

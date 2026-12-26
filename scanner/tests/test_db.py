@@ -3000,3 +3000,39 @@ def test_idle_players_count_at_steams_figure(conn, monkeypatch):
     with conn.cursor() as cur:
         cur.execute("SELECT inflated_count, inflated_why FROM servers WHERE id = %s", (ids["idle"],))
         assert cur.fetchone() == (False, None)
+
+
+def test_lists_against_uptime(conn, monkeypatch):
+    from launcherdb import a2s, config, conn_times, rust_details as rd, steam
+    from launcherdb.playerlist import ListSummary
+    from launcherdb.scan import Result, _write_results
+    monkeypatch.setattr(config, "IS_RUST", True)
+    now = dt.datetime(2026, 12, 26, 12, tzinfo=dt.timezone.utc)
+
+    def players(hours, n=20):
+        return ListSummary.of([a2s.Player("", 0, hours * 3600 + i) for i in range(n)])
+    assert rd.over_uptime(players(50), 10 * 3600) == (20, 20) and rd.over_uptime(players(9), 10 * 3600) == (20, 0)
+    assert rd.over_uptime(players(10.4), 10 * 3600) == (20, 0)             # within the 15-minute steps
+    assert rd.over_uptime(players(50, 9), 3600) is None and rd.over_uptime(players(50), None) is None
+    assert rd.over_uptime(None, 3600) is None
+
+    # a: just restarted, players "connected" for 53 h, Steam sees few. b: up for days, the same people idling.
+    # c: ordinary
+    for h in range(8):
+        at = now - dt.timedelta(hours=2 * h)
+        results = []
+        for ip, steam_n, hours, up in (("10.99.0.1", 3, 53, 5), ("10.99.0.2", 3, 53, 100), ("10.99.0.3", 20, 2, 30)):
+            s = steam.ListedServer(ip, 28015, 28015, "1", "Rusty", "Procedural Map", "1", steam_n, 60, "")
+            i = a2s.ServerInfo("Rusty", "Procedural Map", "rust", "Rust", 0, 20, 60, 0, "d", "l", False, True, "1", game_port=28015)
+            results.append(Result(s, info=i, plist=players(hours), details=rd.parse({"fps": "60", "uptime": str(up * 3600)})))
+        _write_results(conn, results, at, with_mods=False)
+        assert rd.store(conn, results, at) is not None
+    with conn.cursor() as cur:
+        up = conn_times.report(cur, now)["uptime"]
+        assert up["groups"]["suspect"] == {"compared": 2, "mostly_impossible": 1, "players_on_those": 20, "impossible_share": 0.5}
+        assert up["groups"]["normal"]["mostly_impossible"] == 0 and up["groups"]["normal"]["impossible_share"] == 0
+        assert up["servers"] == [["10.99.0.1:28015", 20, 3, 53.0, 5.0, 1.0, 8, False]] and up["marked"] == []
+        # measured only: the comparison itself changes nothing
+        assert {r["address"] for r in conn_times.idle(cur, now)} == {"10.99.0.1:28015", "10.99.0.2:28015"}
+        cur.execute("SELECT count(*) FROM servers WHERE inflated_count")
+        assert cur.fetchone()[0] == 0

@@ -11,6 +11,10 @@ Frame rate is the server's own, and owners cap it (30, 60, 120, 240, 256 ...), s
 240 on another says nothing by itself. What counts is a server falling well below its own usual figure:
 fps_min against fps_max of the last days. `uptime` moves in steps of 15 minutes. The figures are the
 server's word, so the public API leaves performance out (owner only) until we know they hold up.
+
+Since 26 Dec 2026 each player list is also held against the uptime of the same check: nobody can have been
+connected for longer than the server has been running, so a list full of such players is made up. Counted
+per day in rust_performance.list_*; conn_times.py reports it. Measured only: no player count depends on it.
 """
 from __future__ import annotations
 
@@ -25,6 +29,8 @@ log = logging.getLogger(__name__)
 
 MAX_TEXT = 4000
 LAG_SHARE = 0.5          # "slowed down": a reading under half the server's own best that day
+UPTIME_MARGIN = 1800     # uptime moves in 15-minute steps and is read just after the list
+MIN_LIST = 10            # shorter lists aren't compared
 _PART = re.compile(r"^description_(\d+)$")
 _TAG = re.compile(r"</?[a-z][^<>]{0,60}>", re.I)            # <color=#fff>, <b>, <size=12>
 _URL = re.compile(r"^(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?(?:[/?#]\S*)?$", re.I)
@@ -76,6 +82,13 @@ def parse(rules: dict[str, str]) -> dict:
     }
 
 
+def over_uptime(plist, uptime_s: int | None) -> tuple[int, int] | None:
+    """(players compared, players connected for longer than the server has been up); None: can't tell."""
+    if plist is None or uptime_s is None or len(plist.times) < MIN_LIST:
+        return None
+    return len(plist.times), sum(t > uptime_s + UPTIME_MARGIN for t in plist.times)
+
+
 DETAILS = ("description", "website", "discord", "header_image", "logo_image", "map_url", "world_size",
            "world_seed", "wipe_id", "mode_name", "pve")
 
@@ -84,6 +97,10 @@ def store(conn, results, now: dt.datetime) -> dict | None:
     """After a regular check is stored. Never fails the check."""
     try:
         read = [(r.server_id, r.details) for r in results if r.server_id and r.details]
+        over = {}      # server -> (1 check, players compared, over the uptime, 1 if that's at least half)
+        for r in results:
+            if r.server_id and r.details and (o := over_uptime(r.plist, r.details["uptime_s"])):
+                over[r.server_id] = (1, *o, int(o[1] * 2 >= o[0]))
         cols = ", ".join(DETAILS)
         with conn.cursor() as cur:
             cur.executemany(
@@ -97,16 +114,22 @@ def store(conn, results, now: dt.datetime) -> dict | None:
             changed = max(cur.rowcount, 0)
             cur.executemany(
                 """INSERT INTO rust_performance (server_id, date, checks, fps_min, fps_max, fps_sum, entities_max,
-                                                 memory_max_mb, uptime_s, last_at)
-                   VALUES (%s, %s, 1, %s, %s, %s, %s, %s, %s, %s)
+                                                 memory_max_mb, uptime_s, last_at,
+                                                 list_checks, list_players, list_over, list_over_checks)
+                   VALUES (%s, %s, 1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (server_id, date) DO UPDATE SET checks = rust_performance.checks + 1,
                      fps_min = LEAST(rust_performance.fps_min, EXCLUDED.fps_min),
                      fps_max = GREATEST(rust_performance.fps_max, EXCLUDED.fps_max),
                      fps_sum = rust_performance.fps_sum + EXCLUDED.fps_sum,
                      entities_max = GREATEST(rust_performance.entities_max, EXCLUDED.entities_max),
                      memory_max_mb = GREATEST(rust_performance.memory_max_mb, EXCLUDED.memory_max_mb),
-                     uptime_s = EXCLUDED.uptime_s, last_at = EXCLUDED.last_at""",
-                [(sid, now.date(), d["fps"], d["fps"], d["fps"], d["entities"], d["memory_mb"], d["uptime_s"], now)
+                     uptime_s = EXCLUDED.uptime_s, last_at = EXCLUDED.last_at,
+                     list_checks = rust_performance.list_checks + EXCLUDED.list_checks,
+                     list_players = rust_performance.list_players + EXCLUDED.list_players,
+                     list_over = rust_performance.list_over + EXCLUDED.list_over,
+                     list_over_checks = rust_performance.list_over_checks + EXCLUDED.list_over_checks""",
+                [(sid, now.date(), d["fps"], d["fps"], d["fps"], d["entities"], d["memory_mb"], d["uptime_s"], now,
+                  *over.get(sid, (0, 0, 0, 0)))
                  for sid, d in read if d["fps"] is not None])
             rep = {"read": len(read), "changed": changed, **summary(cur, now.date())}
         conn.commit()

@@ -731,3 +731,9 @@ CREATE TABLE IF NOT EXISTS wipe_results (        -- players around each timed wi
 -- Why inflated_count is set: 'queue' (both signs) or 'idle' (Rust: conn_times.idle; trust isn't touched).
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS inflated_why TEXT;
 UPDATE servers SET inflated_why = 'queue' WHERE inflated_count AND inflated_why IS NULL;
+
+-- Rust: players on the list against how long the server has been up (rust_details.over_uptime). Measured only.
+ALTER TABLE rust_performance ADD COLUMN IF NOT EXISTS list_checks      SMALLINT NOT NULL DEFAULT 0;  -- lists compared
+ALTER TABLE rust_performance ADD COLUMN IF NOT EXISTS list_players     INTEGER  NOT NULL DEFAULT 0;  -- players on them
+ALTER TABLE rust_performance ADD COLUMN IF NOT EXISTS list_over        INTEGER  NOT NULL DEFAULT 0;  -- connected longer than the server has been up
+ALTER TABLE rust_performance ADD COLUMN IF NOT EXISTS list_over_checks SMALLINT NOT NULL DEFAULT 0;  -- lists where that is at least half

@@ -29,6 +29,7 @@ class ListSummary:
     longest: int = 0     # longest connection in seconds: the server restarted at least this long ago
     first_group: int = 0  # players who joined within 10 minutes of the longest-connected one
     median: int | None = None  # typical (median) connected time in seconds; stored for Rust only
+    times: tuple[float, ...] = ()   # Rust: every connected time, for the uptime comparison; never stored
 
     @classmethod
     def of(cls, players) -> "ListSummary":
@@ -43,6 +44,7 @@ class ListSummary:
             longest=int(longest),
             median=int(statistics.median(sane)) if (sane := [p.duration for p in players
                                                              if 0 <= p.duration < 30 * 86400]) else None,
+            times=tuple(p.duration for p in players if 0 <= p.duration < 30 * 86400) if config.IS_RUST else (),
             first_group=sum(1 for p in players if longest >= 1 and longest - 600 <= p.duration <= longest),
         )
 
