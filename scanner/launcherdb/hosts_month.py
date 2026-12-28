@@ -4,8 +4,9 @@ Worked out once a day for the running month, and for the month before until GONE
 (servers that went quiet can still come back). Kept in meta as hosts_month:YYYY-MM and logged as
 LAUNCHERDB_HOSTS_MONTH. Same limits as hosts.py: seen from outside, so estimates, not the hosts' own figures.
 
-  servers    average a day over the month's last 7 days, and over its first 7 (start)
-  players    average number of players online over the last 7 days, on that host's servers
+  servers    average a day over the month's last 7 days, and over its first 7 (start). A month we only have part
+             of uses shorter periods, so that the two never overlap (`window` days)
+  players    average number of players online over the last period, on that host's servers
   new, gone, resold, moved_in, moved_out   the month's sums. Gone is only known up to `gone_until`
 
 markdown() puts the games together in one readable report.
@@ -20,7 +21,7 @@ from . import config, db, hosts
 
 log = logging.getLogger(__name__)
 
-VERSION = "1"
+VERSION = "2"
 TOP = 25
 COLUMNS = ("host", "kind", "servers", "start", "with_players", "players", "new", "gone", "resold", "moved_in", "moved_out")
 NAMES = {"dayz": "DayZ", "rust": "Rust", "7dtd": "7 Days to Die", "scum": "SCUM", "pz": "Project Zomboid", "asa": "ARK: Survival Ascended"}
@@ -43,7 +44,8 @@ def report(conn, month: str, today: dt.date) -> dict | None:
         a, b, n = cur.fetchone()
         if a is None:
             return None
-        week = dt.timedelta(days=6)
+        window = max(1, min(7, ((b - a).days + 1) // 2))
+        week = dt.timedelta(days=window - 1)
         cur.execute("""
             WITH d AS (SELECT * FROM host_daily WHERE date BETWEEN %(a)s AND %(b)s),
             days AS (SELECT count(DISTINCT date) FILTER (WHERE date >= %(late)s)::float AS late,
@@ -70,7 +72,7 @@ def report(conn, month: str, today: dt.date) -> dict | None:
                          AND i.provider IS DISTINCT FROM j.provider
                        GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2 LIMIT 10""", (hosts.OTHER, hosts.OTHER, hosts.MOVE_SCORE, a, b))
         switched = [list(r) for r in cur.fetchall()]
-    return {"month": month, "from": a.isoformat(), "to": b.isoformat(), "days": n, "gone_until": gone_until and gone_until.isoformat(),
+    return {"month": month, "from": a.isoformat(), "to": b.isoformat(), "days": n, "window": window, "gone_until": gone_until and gone_until.isoformat(),
             "columns": list(COLUMNS), "total": ["all", "", *(sum(r[k] for r in rows) for k in range(2, len(COLUMNS)))],
             "hosts": rows[:TOP], "hosts_seen": len(rows), "switched": switched}
 
@@ -136,13 +138,17 @@ def markdown(reports: dict[str, dict], month: str, top: int = 10) -> str:
             v = dict(zip(r["columns"], x))
             out.append(f"| {v['host']} | {v['servers']:,} | {100 * v['servers'] / max(1, t['servers']):.0f}% | {_pct(v['servers'], v['start'])} "
                        f"| {v['players']:,} | {v['new']:,} | {v['gone']:,} | {v['resold']:,} | {v['moved_in']} / {v['moved_out']} |")
+        other = next((x[2] for x in r["hosts"] if x[0] == hosts.OTHER), 0)
+        if other:
+            out += ["", f"{100 * other / max(1, t['servers']):.0f}% of servers run on networks we can't match to a host, home connections included."]
         moves = [m for m in r["switched"] if hosts.OTHER not in m[:2]][:5]
         if moves:
             out += ["", "Most common switches: " + ", ".join(f"{a} to {b} ({n})" for a, b, n in moves) + "."]
         out.append("")
     gone = min((reports[g]["gone_until"] or first) for g in games)
     out += ["## How to read this", "",
-            "- **Change** compares the average of the period's last 7 days with its first 7.",
+            "- **Change** compares the average of the period's last days with its first days: "
+            + ", ".join(f"{NAMES[g]} {reports[g]['window']}" for g in games) + " days each. Under 7 days, read it with care.",
             f"- **Gone** counts servers that stopped answering. It takes a few days to be sure, so it runs to {day(gone)}.",
             "- **Resold** means the same address now has a completely different server on it.",
             "- Hosts are recognised by who runs the IP address. Resellers show under the company they rent from.", "",

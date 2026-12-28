@@ -3158,6 +3158,7 @@ def test_hosting_month(conn, tmp_path):
     text = hm.markdown({"dayz": r}, "2026-12")
     assert "# Game server hosting, December 2026" in text and "| HostA | 116 |" in text and "+13%" in text and "IPinfo" in text
     assert "No figures" in hm.markdown({}, "2026-11")
+    assert r["window"] == 7 and hm.report(conn, "2026-12", dt.date(2026, 12, 18))["window"] == 4            # 9 days: no overlap
     # what the backup service writes
     assert status.backup_state(str(tmp_path)) is None
     (tmp_path / "last-backup.txt").write_text("2026-12-28T03:30Z ok launcherdb-x.sql.gz 116 MB\n")
