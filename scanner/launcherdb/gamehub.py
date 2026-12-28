@@ -36,7 +36,7 @@ import datetime as dt
 import os
 import re
 
-from . import busy, discord_invites, restarts
+from . import busy, discord_invites, restarts, wipe_next
 
 FEED_MIN_TRUST = int(os.environ.get("FEED_MIN_TRUST", "50"))
 FEED_US_WEST_RTT_MS = int(os.environ.get("FEED_US_WEST_RTT_MS", "125"))
@@ -421,7 +421,7 @@ def rust_out(r: dict, now: dt.datetime | None = None) -> dict:
     modes = [m for m in RUST_MODES if m in tags or (m == mode and m in ("softcore", "hardcore"))]
     team = _tag_value(tags, "team:")
     nxt = r.get("next_wipe_at")
-    if nxt and now and nxt <= now:
+    if nxt and (r.get("next_wipe_from") not in wipe_next.SHOWN or now and nxt <= now):
         nxt = None
     return _common_out(r, now) | {
         "official": bool(r["official"]),

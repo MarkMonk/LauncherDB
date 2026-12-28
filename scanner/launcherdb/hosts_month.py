@@ -118,35 +118,42 @@ def markdown(reports: dict[str, dict], month: str, top: int = 10) -> str:
            f"Covers {day(first)} to {day(last)}. Every figure is our own count of public servers from outside, not the hosts' own "
            "numbers: servers that aren't listed don't show, and resold or moved servers are estimates.", ""]
     combined: dict[str, list] = {}
-    for g in games:
+    for g in [g for g in games if g != "asa"]:            # our ARK list is official servers and Nitrado's only
         for r in reports[g]["hosts"]:
             c = combined.setdefault(r[0], [r[1], 0, 0, 0, []])
             c[1] += r[2]; c[2] += r[3]; c[3] += r[5]; c[4].append(g)
     known = [(h, c) for h, c in combined.items() if h != hosts.OTHER]
-    out += ["## All games together", "", "| Host | Servers | Change | Players online | Games |", "| --- | --- | --- | --- | --- |"]
+    out += ["## All games together" + (", without ARK" if "asa" in games else ""), "", "| Host | Servers | Change | Players online | Games |", "| --- | --- | --- | --- | --- |"]
     out += [f"| {h} | {c[1]:,} | {_pct(c[1], c[2])} | {c[3]:,} | {len(c[4])} |" for h, c in sorted(known, key=lambda x: -x[1][1])[:15]]
     out.append("")
     for g in games:
         r = reports[g]
         t = dict(zip(r["columns"], r["total"]))
+        o = dict(zip(r["columns"], next((x for x in r["hosts"] if x[0] == hosts.OTHER), ["", "", *[0] * len(r["total"])])))
+        matched = max(1, t["servers"] - o["servers"])
         out += [f"## {NAMES[g]}", "",
-                f"{t['servers']:,} servers on {r['hosts_seen']:,} hosts, {t['players']:,} players online on average. "
-                f"{t['new']:,} new servers, {t['gone']:,} gone, {t['resold']:,} addresses with a new customer.", "",
+                f"{t['servers']:,} servers, {t['players']:,} players online on average. {matched:,} servers matched to a host: "
+                f"{t['new'] - o['new']:,} new, {t['gone'] - o['gone']:,} gone, {t['resold'] - o['resold']:,} addresses with a new customer.", ""]
+        if g == "asa":
+            out += ["Our ARK list only has official servers and those rented at Nitrado, so this says nothing about market share. "
+                    "Rentals with a password only show while someone is playing, so changes also follow how busy the game is.", ""]
+        out += [
                 "| Host | Servers | Share | Change | Players online | New | Gone | Resold | Moved in / out |",
                 "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
         for x in [x for x in r["hosts"] if x[0] != hosts.OTHER][:top]:
             v = dict(zip(r["columns"], x))
-            out.append(f"| {v['host']} | {v['servers']:,} | {100 * v['servers'] / max(1, t['servers']):.0f}% | {_pct(v['servers'], v['start'])} "
+            out.append(f"| {v['host']} | {v['servers']:,} | {100 * v['servers'] / matched:.0f}% | {_pct(v['servers'], v['start'])} "
                        f"| {v['players']:,} | {v['new']:,} | {v['gone']:,} | {v['resold']:,} | {v['moved_in']} / {v['moved_out']} |")
-        other = next((x[2] for x in r["hosts"] if x[0] == hosts.OTHER), 0)
-        if other:
-            out += ["", f"{100 * other / max(1, t['servers']):.0f}% of servers run on networks we can't match to a host, home connections included."]
-        moves = [m for m in r["switched"] if hosts.OTHER not in m[:2]][:5]
+        if o["servers"]:
+            out += ["", f"The other {o['servers']:,} servers ({100 * o['servers'] / max(1, t['servers']):.0f}%) are on networks we can't match to a host. "
+                    "Many of them seem to change address often, so their new and gone figures are left out."]
+        moves = [m for m in r["switched"] if hosts.OTHER not in m[:2] and m[2] >= 3][:5]
         if moves:
             out += ["", "Most common switches: " + ", ".join(f"{a} to {b} ({n})" for a, b, n in moves) + "."]
         out.append("")
     gone = min((reports[g]["gone_until"] or first) for g in games)
     out += ["## How to read this", "",
+            "- **Share** is out of the servers we could match to a host.",
             "- **Change** compares the average of the period's last days with its first days: "
             + ", ".join(f"{NAMES[g]} {reports[g]['window']}" for g in games) + " days each. Under 7 days, read it with care.",
             f"- **Gone** counts servers that stopped answering. It takes a few days to be sure, so it runs to {day(gone)}.",

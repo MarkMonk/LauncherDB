@@ -438,9 +438,9 @@ the 16th. Logged as `LAUNCHERDB_HOSTS_MONTH`; `GET /v1/admin/hosting-report?mont
 report, `GET /v1/{game}/admin/hosts/month` the figures. Owner only.
 
 **Next Rust wipe (`wipe_next.py`).** An estimate per server, in the launcher feed as `rust.nextWipe` (Unix ms) and
-`rust.nextWipeFrom`: `history` (its own past wipes keep a rhythm), `schedule` (its weekly / biweekly tag) or `forced`
-(Facepunch's monthly forced wipe, first Thursday, 19:00 UK time). `null` when there is nothing to go by or the time has
-passed. Once a day the rule is held against wipes that did happen: `LAUNCHERDB_NEXTWIPE` in the log.
+`rust.nextWipeFrom`: `history` (its own past wipes keep a rhythm) or `forced_wipe` (it has a rhythm, but Facepunch's
+monthly forced wipe, first Thursday, 19:00 UK time, comes first). `null` when we can't say with some confidence or the
+time has passed: going by the weekly tag alone was right to the day only 42% of the time. Once a day the rule is held against wipes that did happen: `LAUNCHERDB_NEXTWIPE` in the log.
 
 **Game updates (`updates.py`).** `version_checks` keeps the versions running at every regular check, for
 good, from 25 Dec 2026; older updates come from the daily snapshots. For each update: how many active

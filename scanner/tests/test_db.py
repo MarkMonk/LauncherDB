@@ -3077,14 +3077,14 @@ def test_next_wipe_rule():
     assert p([]) is None
     assert p([T(12, 14, 15), T(12, 21, 15)]) == (T(12, 28, 15), "history")              # weekly by itself, no tag
     assert p([T(12, 3), T(12, 7, 15), T(12, 14, 15), T(12, 21, 17)]) == (T(12, 28, 17), "history")   # the forced wipe is no rhythm
-    assert p([T(12, 10), T(12, 24)]) == (force, "forced")                                 # every 2 weeks lands on the forced wipe
+    assert p([T(12, 10), T(12, 24)]) == (force, "forced_wipe")                            # every 2 weeks lands on the forced wipe
     assert p([T(12, 14), T(12, 17), T(12, 21), T(12, 24)]) == (T(12, 28), "history")     # twice a week
     assert p([T(12, 13), T(12, 16), T(12, 19), T(12, 22), T(12, 25)])[0] == T(12, 28)   # every 3 days
     assert p([T(12, 24, 15)], "weekly") == (T(12, 31, 15), "schedule")
     assert p([T(12, 18)], "biweekly") == (T(1, 1, 19, 2027), "schedule")
-    assert p([T(12, 27)], "biweekly") == (force, "forced")                                # would be after the forced wipe
-    assert p([T(12, 3, 20)], "monthly") == p([T(12, 9)]) == (force, "forced")
-    assert p([T(12, 4, 20)], "weekly") == (force, "forced")                               # it skipped its week
+    assert p([T(12, 27)], "biweekly") == (force, "latest")                                # would be after the forced wipe
+    assert p([T(12, 3, 20)], "monthly") == p([T(12, 9)]) == (force, "latest")
+    assert p([T(12, 4, 20)], "weekly") == (force, "latest")                               # it skipped its week
     assert p([T(12, 21, 11)], "weekly") is None                                           # due an hour ago: wait and see
     assert p([T(11, 20)], "weekly") is None and p([T(10, 1)]) is None                     # not wiped at the last forced wipe
     assert p([T(12, 21, 15), T(12, 21, 18)], "weekly") == (T(12, 28, 18), "schedule")    # wiped twice in a day
@@ -3107,14 +3107,14 @@ def test_next_wipe_run_and_backtest(conn):
         cur.execute("UPDATE servers SET next_wipe_at = now(), next_wipe_from = 'schedule' WHERE id = %s", (ids[3],))   # out of date
     conn.commit()
     rep = wipe_next.run(conn, now)
-    assert rep["estimates"] == {"history": 1, "forced": 2}
+    assert rep["estimates"] == {"history": 1, "latest": 2}
     assert rep["backtest"]["schedule"] == {"checked": 2, "within_2h_pct": 50, "within_day_pct": 50, "earlier_pct": 0,
                                            "later_pct": 0, "no_wipe_yet_pct": 50}
     current.refresh(conn, now)
     with conn.cursor() as cur:
         cur.execute("SELECT next_wipe_at, next_wipe_from FROM server_current ORDER BY server_id")
         force = dt.datetime(2027, 1, 7, 19, tzinfo=utc)
-        assert cur.fetchall() == [(dt.datetime(2026, 12, 28, 15, tzinfo=utc), "history"), (force, "forced"), (force, "forced"), (None, None)]
+        assert cur.fetchall() == [(dt.datetime(2026, 12, 28, 15, tzinfo=utc), "history"), (force, "latest"), (force, "latest"), (None, None)]
     from launcherdb import gamehub
     r = {"tags": ["weekly"], "ip": "1.1.1.1", "game_port": 1, "query_port": 1, "server_id": 1, "name": "x", "map": "m", "players": 1,
          "max_players": 2, "version": "1", "country": "DE", "password": False, "official": False, "trust_score": 90, "wipe_date": None,
@@ -3123,6 +3123,7 @@ def test_next_wipe_run_and_backtest(conn):
          "discord_status": None, "queue": 0, "next_wipe_at": mon[1] + dt.timedelta(days=7), "next_wipe_from": "history"}
     x = gamehub.rust_out(r, now)["rust"]
     assert (x["nextWipe"], x["nextWipeFrom"]) == (int((mon[1] + dt.timedelta(days=7)).timestamp() * 1000), "history")
+    assert gamehub.rust_out(r | {"next_wipe_from": "schedule"}, now)["rust"]["nextWipe"] is None       # not good enough to show
     x = gamehub.rust_out(r, now + dt.timedelta(hours=3))["rust"]
     assert x["nextWipe"] is None and x["nextWipeFrom"] is None                             # passed
 
@@ -3156,7 +3157,9 @@ def test_hosting_month(conn, tmp_path):
     import json
     assert json.loads(db.meta_get(conn, "hosts_month:2026-12"))["computed"] == "2027-01-03" and not db.meta_get(conn, "hosts_month:2027-01")
     text = hm.markdown({"dayz": r}, "2026-12")
-    assert "# Game server hosting, December 2026" in text and "| HostA | 116 |" in text and "+13%" in text and "IPinfo" in text
+    asa = hm.markdown({"asa": r, "dayz": r}, "2026-12")
+    assert "| HostA | 116 | " in asa.split("## ")[1] and "Nitrado" in asa                   # ARK isn't added up with the rest
+    assert "# Game server hosting, December 2026" in text and "| HostA | 116 | 69% |" in text and "+13%" in text and "IPinfo" in text
     assert "No figures" in hm.markdown({}, "2026-11")
     assert r["window"] == 7 and hm.report(conn, "2026-12", dt.date(2026, 12, 18))["window"] == 4            # 9 days: no overlap
     # what the backup service writes

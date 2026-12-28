@@ -1,13 +1,18 @@
 """Rust: when each server will probably wipe next (hub #14).
 
-Rust servers report their last wipe to the second, and every wipe we have seen is kept in server_wipes. Three
-sources, best first (servers.next_wipe_from):
+Rust servers report their last wipe to the second, and every wipe we have seen is kept in server_wipes. Where an
+estimate comes from (servers.next_wipe_from), and whether players see it (SHOWN):
 
-  history    its own rhythm: regular wipes that came the same time apart (weekly, every two weeks, twice a week,
-             or any steady 2 to 10 days)
-  schedule   too few wipes seen, but it tells players it wipes weekly or every two weeks: the last wipe plus that
-  forced     neither: Facepunch's monthly update makes every server wipe, on the first Thursday of the
-             month at 19:00 UK time. Also used when the forced wipe comes before the server's own next one
+  history      shown. Its own rhythm: regular wipes that came the same time apart (weekly, every two weeks,
+               twice a week, or any steady 2 to 10 days)
+  forced_wipe  shown. It has a rhythm, but the monthly forced wipe comes first: Facepunch's update makes every
+               server wipe, on the first Thursday of the month at 19:00 UK time
+  schedule     not shown. Too few wipes seen, but its tag says weekly or biweekly: the last wipe plus that
+  latest       not shown. Nothing to go by: the forced wipe, which is only the latest it can be
+
+On 28 Dec 2026 the first backtest had 91% of `history` within a day (83% within 2 hours), against 42% of
+`schedule`; and 68% of servers with nothing to go by had wiped before the forced date. They stay in the
+backtest, so they can be shown once they are good enough.
 
 No estimate (NULL) for a server that didn't wipe at the last forced wipe, or whose estimate has passed.
 Estimates only: owners wipe when they like. backtest() holds the same rule against wipes that did happen
@@ -25,7 +30,8 @@ from . import db
 
 log = logging.getLogger(__name__)
 
-VERSION = "1"
+VERSION = "2"
+SHOWN = ("history", "forced_wipe")
 DAY, HOUR = dt.timedelta(days=1), dt.timedelta(hours=1)
 SLACK = 12 * HOUR                     # how far a regular wipe may stray from its rhythm
 FORCED_FROM, FORCED_TO = 6 * HOUR, 30 * HOUR      # around the update: these wipes say nothing about the rhythm
@@ -101,7 +107,7 @@ def predict(wipes: list[dt.datetime], cycle: str | None, now: dt.datetime) -> tu
         elif at <= now:
             return None
     if at is None or force <= at + SLACK:
-        return force, "forced"
+        return force, "forced_wipe" if at is not None and why == "history" else "latest"
     return at, why
 
 
@@ -135,7 +141,7 @@ def backtest(wipes: dict[int, list], cycles: dict[int, str | None], now: dt.date
     """The rule against what happened: for each server's last two wipes that had an earlier one to go by, the
     estimate made right after the earlier one. An estimate over a day past with no wipe is a miss."""
     out: dict[str, dict] = {}
-    err, late, total = defaultdict(list), Counter(), Counter()
+    err, late, total = defaultdict(list), Counter(), Counter()     # by source, and by source and tag
     for sid, cycle in cycles.items():
         w = sorted(set(wipes.get(sid, ())))
         for i in range(max(0, len(w) - 3), len(w)):
@@ -143,15 +149,18 @@ def backtest(wipes: dict[int, list], cycles: dict[int, str | None], now: dt.date
             if p is None:
                 continue
             at, why = p
+            keys = (why, f"{why}/{cycle or 'no tag'}")
             if i + 1 < len(w):
                 if w[i + 1] - w[i] < DAY:                 # wiped again within a day: a restart of the same wipe
                     continue
-                total[why] += 1
-                err[why].append((w[i + 1] - at) / HOUR)
+                for k in keys:
+                    total[k] += 1
+                    err[k].append((w[i + 1] - at) / HOUR)
             elif at < now - DAY:
-                total[why] += 1
-                late[why] += 1
-    for why, n in total.items():
+                for k in keys:
+                    total[k] += 1
+                    late[k] += 1
+    for why, n in sorted(total.items()):
         e = err[why]
         out[why] = {"checked": n, "within_2h_pct": round(100 * sum(abs(x) <= 2 for x in e) / n),
                     "within_day_pct": round(100 * sum(abs(x) <= 24 for x in e) / n),
