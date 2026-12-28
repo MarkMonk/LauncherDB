@@ -12,10 +12,11 @@ from dataclasses import dataclass
 import httpx
 
 from . import (a2s, analysis, asa, busy, changes, config, conn_times, current, dayz_rules,
-               dayz_tags, db, dzsa, farms, flat_counts, hosting, hosts, ip_farms, left_out,
+               dayz_tags, db, dzsa, farms, flat_counts, hosting, hosts, hosts_month, ip_farms, left_out,
                list_guard, maps, mod_report, mod_usage, mod_versions, mod_weekly, moves,
                name_counts, names, networks, playerlist, pz, rdap, restarts, rust_details, rust_tags, scum,
-               scum_master, sdtd, sdtd_list, steam, suspect_counts, totals, updates, uptime, wipes)
+               scum_master, sdtd, sdtd_list, status, steam, suspect_counts, totals, updates, uptime,
+               wipe_next, wipes)
 
 log = logging.getLogger(__name__)
 GAME = config.GAME
@@ -242,6 +243,8 @@ def after_check(conn, checked_at: dt.datetime) -> None:
         except Exception:  # noqa: BLE001
             conn.rollback()
             log.exception("Mod usage report failed")
+    if config.IS_RUST:
+        wipe_next.run(conn, checked_at)   # before the live table is rebuilt from it
     try:
         n = current.refresh(conn, checked_at)
         log.info("Current state rebuilt for the API: %d servers", n)
@@ -252,6 +255,8 @@ def after_check(conn, checked_at: dt.datetime) -> None:
     if moves.due(conn, checked_at):   # servers that changed address (moves.py); measured only
         moves.run(conn, checked_at)
     hosts.run_and_log(conn, checked_at)   # turnover per hosting company, once a day
+    hosts_month.run_and_log(conn, checked_at)   # and the month so far
+    status.note_backups(conn)
     updates.run_and_log(conn, checked_at)   # who has moved to a new game version
     wipes.run_and_log(conn, checked_at)   # players before and after each wipe
 

@@ -737,3 +737,9 @@ ALTER TABLE rust_performance ADD COLUMN IF NOT EXISTS list_checks      SMALLINT 
 ALTER TABLE rust_performance ADD COLUMN IF NOT EXISTS list_players     INTEGER  NOT NULL DEFAULT 0;  -- players on them
 ALTER TABLE rust_performance ADD COLUMN IF NOT EXISTS list_over        INTEGER  NOT NULL DEFAULT 0;  -- connected longer than the server has been up
 ALTER TABLE rust_performance ADD COLUMN IF NOT EXISTS list_over_checks SMALLINT NOT NULL DEFAULT 0;  -- lists where that is at least half
+
+-- Rust: estimated next wipe (wipe_next.py) and where it comes from: history / schedule / forced.
+ALTER TABLE servers        ADD COLUMN IF NOT EXISTS next_wipe_at   TIMESTAMPTZ;
+ALTER TABLE servers        ADD COLUMN IF NOT EXISTS next_wipe_from TEXT;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS next_wipe_at   TIMESTAMPTZ;
+ALTER TABLE server_current ADD COLUMN IF NOT EXISTS next_wipe_from TEXT;

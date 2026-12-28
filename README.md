@@ -432,6 +432,16 @@ plus two other changes. Tables `host_daily`, `server_tenants` and `server_handov
 logged as `LAUNCHERDB_HOSTS`, daily counts at `GET /v1/{game}/admin/hosts`. Host names come from IPinfo
 Lite, so anything published from this needs their credit.
 
+**Monthly hosting report (`hosts_month.py`).** The same figures per calendar month, for all games: servers at the start
+and end, players, new, gone, resold, moved. Worked out once a day for the running month, and for the month before until
+the 16th. Logged as `LAUNCHERDB_HOSTS_MONTH`; `GET /v1/admin/hosting-report?month=2026-12` gives one readable Markdown
+report, `GET /v1/{game}/admin/hosts/month` the figures. Owner only.
+
+**Next Rust wipe (`wipe_next.py`).** An estimate per server, in the launcher feed as `rust.nextWipe` (Unix ms) and
+`rust.nextWipeFrom`: `history` (its own past wipes keep a rhythm), `schedule` (its weekly / biweekly tag) or `forced`
+(Facepunch's monthly forced wipe, first Thursday, 19:00 UK time). `null` when there is nothing to go by or the time has
+passed. Once a day the rule is held against wipes that did happen: `LAUNCHERDB_NEXTWIPE` in the log.
+
 **Game updates (`updates.py`).** `version_checks` keeps the versions running at every regular check, for
 good, from 25 Dec 2026; older updates come from the daily snapshots. For each update: how many active
 servers moved, stayed behind or stopped answering after 0, 1, 2, 3 and 7 days (with the usual share that
@@ -589,7 +599,7 @@ answer web requests.
 
 | Endpoint | What it returns |
 | --- | --- |
-| `GET /v1/health` | No key. Up, and the last check per game. |
+| `GET /v1/health` | No key. Up, the last check per game and whether it has a problem, the running version, and whether the last backup worked. The team hub posts alerts from it. |
 | `GET /v1/stats` | No key. Headline numbers per game for websites: servers in the list (same as the launcher feed), servers with players, players now, 24-hour peak, and DayZ mods in use. Updated once a minute; a few hundred bytes. |
 | `GET /v1/servers` | No key. Launcher feed: every visible DayZ server (trust ≥ `FEED_MIN_TRUST`, 50) in the GameHub launcher's format, with `modNames`, `modSizes`, `modUpdated` and `modStatus` for the mods they use. `dlcs` as GameHub sets it: Sakhal → frostline, Nasdara → badlands. Built once a minute; `Cache-Control: public` so Cloudflare serves it. Fields: `launcherdb/gamehub.py`. |
 | `GET /v1/servers?game=scum` | No key. SCUM launcher feed: servers from SCUM's own master list above the trust filter (address, players, version, country, region, official, playstyle, in-game time, wipe date, Discord). Same cache and ETag. |

@@ -29,6 +29,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import threading
 import time
@@ -38,14 +39,14 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.security import APIKeyHeader, APIKeyQuery
 import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import busy, config, gamehub, mod_report, mod_usage, mod_versions, restarts, suspect_counts, uptime
+from . import busy, config, gamehub, hosts_month, mod_report, mod_usage, mod_versions, restarts, scum_master, suspect_counts, uptime
 
 log = logging.getLogger(__name__)
 
@@ -303,7 +304,8 @@ def server_out(r: dict, now: dt.datetime) -> dict:
         "tags": r["tags"] or [],
         "trust_score": r["trust_score"],
         "mods": r["mods"],
-        "wipe": {"date": r["wipe_date"], "at": r["wiped_at"]},
+        "wipe": {"date": r["wipe_date"], "at": r["wiped_at"],
+                 "next_at": r.get("next_wipe_at"), "next_from": r.get("next_wipe_from")},   # Rust, estimated
         "restart": {"every_minutes": r["restart_every_min"], "first_utc": _hhmm(r["restart_at_min"]),
                     "next_at": nxt},
         "discord": r["discord"],
@@ -393,19 +395,38 @@ async def _http_error(request: Request, exc: HTTPException):
     return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
 
 
+HEALTH_SECONDS = 15
+_health: dict = {"at": 0.0, "body": None}
+
+
 @app.get("/v1/health", tags=["general"])
 def health():
-    out = {"ok": True, "games": {}}
+    """Also read by the team hub, which posts there when a game's checks stop or a backup goes wrong. `problem`:
+    source_frozen (the game's own list has stopped changing, so our checks are refused) or failing."""
+    if _health["body"] and time.monotonic() - _health["at"] < HEALTH_SECONDS:
+        return JSONResponse(_health["body"])
+    out = {"ok": True, "version": os.environ.get("GIT_SHA", "")[:7] or None, "games": {}}
     for g in config.GAMES:
         try:
-            r = _one(g, "SELECT max(checked_at) AS last_check FROM server_current")
-            out["games"][g] = {"last_check": r["last_check"] if r else None}
+            r = _one(g, """SELECT (SELECT max(checked_at) FROM server_current) AS last_check,
+                                  (SELECT error FROM scan_runs WHERE finished_at IS NOT NULL AND error IS DISTINCT FROM %s
+                                   ORDER BY id DESC LIMIT 1) AS error""", ("interrupted (scanner restarted)",))
+            out["games"][g] = {"last_check": r["last_check"],
+                               "problem": None if not r["error"] else "source_frozen" if scum_master.STALE_PREFIX in r["error"] else "failing"}
         except NoData:
             out["games"][g] = {"last_check": None, "note": "no data yet"}
         except Exception:  # noqa: BLE001
             out["ok"] = False
             out["games"][g] = {"error": "database unavailable"}
-    return JSONResponse(json.loads(json.dumps(out, default=_json_default)), status_code=200 if out["ok"] else 503)
+    try:
+        b = _one("dayz", "SELECT value FROM meta WHERE key = 'backup_status'")
+        out["backup"] = json.loads(b["value"]) if b else None
+    except Exception:  # noqa: BLE001
+        out["backup"] = None
+    body = json.loads(json.dumps(out, default=_json_default))
+    if out["ok"]:
+        _health.update(at=time.monotonic(), body=body)
+    return JSONResponse(body, status_code=200 if out["ok"] else 503)
 
 
 # ---------------------------------------------------------------- GameHub launcher feed
@@ -1125,6 +1146,38 @@ def host_turnover(request: Request, game: str, days: int = Query(30, ge=1, le=36
         return {"game": g, "summary": json.loads(rep["value"]) if rep else None, "attribution": ATTRIBUTION,
                 "daily": _rows(g, "SELECT * FROM host_daily WHERE date > current_date - %s::int ORDER BY date DESC, servers DESC",
                                (days,))}
+    return answer(request, build)
+
+
+def _month(month: str | None) -> str:
+    month = month or (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)).strftime("%Y-%m")
+    if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", month):
+        raise HTTPException(400, "month must look like 2026-12")
+    return month
+
+
+@app.get("/v1/admin/hosting-report", tags=["owner"], response_class=PlainTextResponse)
+def hosting_report(month: str | None = None, key: Key = Depends(require_owner)):
+    """The month's hosting market report for all games, as Markdown (hosts_month.py). Default: the running month."""
+    month, reports = _month(month), {}
+    for g in config.GAMES:
+        try:
+            r = _one(g, "SELECT value FROM meta WHERE key = %s", (f"hosts_month:{month}",))
+        except NoData:
+            continue
+        if r:
+            reports[g] = json.loads(r["value"])
+    return PlainTextResponse(hosts_month.markdown(reports, month), media_type="text/markdown; charset=utf-8")
+
+
+@app.get("/v1/{game}/admin/hosts/month", tags=["owner"])
+def host_month(request: Request, game: str, month: str | None = None, key: Key = Depends(require_owner)):
+    """One game's hosting figures for a calendar month."""
+    g, month = _game(game), _month(month)
+
+    def build():
+        r = _one(g, "SELECT value FROM meta WHERE key = %s", (f"hosts_month:{month}",))
+        return {"game": g, "month": month, "report": json.loads(r["value"]) if r else None, "attribution": ATTRIBUTION}
     return answer(request, build)
 
 

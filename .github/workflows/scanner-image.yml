@@ -48,6 +48,7 @@ jobs:
         with:
           context: scanner
           push: true
+          build-args: GIT_SHA=${{ github.sha }}
           tags: |
             ghcr.io/markmonk/launcherdb-scanner:latest
             ghcr.io/markmonk/launcherdb-scanner:${{ github.sha }}

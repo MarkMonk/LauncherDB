@@ -357,6 +357,7 @@ def build_asa(servers: list[dict], now: dt.datetime, attribution: dict) -> dict:
 # makes (RustServerInfo in packages/games/src/rust.ts), so its Rust page can use the feed as is.
 _COMMON = """c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c.map, c.players, c.max_players,
        c.queue, c.version, c.country, c.password, c.official, c.tags, c.trust_score, c.wipe_date, c.wiped_at,
+       c.next_wipe_at, c.next_wipe_from,
        c.restart_every_min, c.restart_at_min, c.rtt_ms, c.last_populated, c.typical_players, c.discord,
        c.settings IS NOT NULL AS has_settings,
        d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
@@ -419,11 +420,16 @@ def rust_out(r: dict, now: dt.datetime | None = None) -> dict:
     mode = _tag_value(tags, "gm:")
     modes = [m for m in RUST_MODES if m in tags or (m == mode and m in ("softcore", "hardcore"))]
     team = _tag_value(tags, "team:")
+    nxt = r.get("next_wipe_at")
+    if nxt and now and nxt <= now:
+        nxt = None
     return _common_out(r, now) | {
         "official": bool(r["official"]),
         "queue": r["queue"] or 0,
         "rust": {
             "lastWipe": _ms(r["wiped_at"]),
+            "nextWipe": _ms(nxt),               # an estimate (wipe_next.py)
+            "nextWipeFrom": r.get("next_wipe_from") if nxt else None,
             "wipeCycle": next((c for c in RUST_CYCLES if c in tags), None),
             "teamLimit": int(team) if team and team.isdigit() else None,
             "gatherRate": gather_rate(r["name"]) or (1 if "vanilla" in modes else None),

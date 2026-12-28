@@ -3064,3 +3064,102 @@ def test_lists_against_uptime(conn, monkeypatch):
         assert {r["address"] for r in conn_times.idle(cur, now)} == {"10.99.0.1:28015", "10.99.0.2:28015"}
         cur.execute("SELECT count(*) FROM servers WHERE inflated_count")
         assert cur.fetchone()[0] == 0
+
+
+def test_next_wipe_rule():
+    from launcherdb import wipe_next as w
+    T = lambda m, d, h=19, y=2026: dt.datetime(y, m, d, h, tzinfo=dt.timezone.utc)     # noqa: E731
+    assert w.forced(2026, 12) == T(12, 3) and w.forced(2027, 1) == T(1, 7, 19, 2027)
+    assert w.forced(2026, 7) == T(7, 2, 18) and w.forced(2026, 1) == T(1, 1)            # 19:00 in the UK; a month starting on it
+    force = T(1, 7, 19, 2027)
+    now = T(12, 28, 12)
+    p = lambda wipes, cycle=None, at=now: w.predict(wipes, cycle, at)                   # noqa: E731
+    assert p([]) is None
+    assert p([T(12, 14, 15), T(12, 21, 15)]) == (T(12, 28, 15), "history")              # weekly by itself, no tag
+    assert p([T(12, 3), T(12, 7, 15), T(12, 14, 15), T(12, 21, 17)]) == (T(12, 28, 17), "history")   # the forced wipe is no rhythm
+    assert p([T(12, 10), T(12, 24)]) == (force, "forced")                                 # every 2 weeks lands on the forced wipe
+    assert p([T(12, 14), T(12, 17), T(12, 21), T(12, 24)]) == (T(12, 28), "history")     # twice a week
+    assert p([T(12, 13), T(12, 16), T(12, 19), T(12, 22), T(12, 25)])[0] == T(12, 28)   # every 3 days
+    assert p([T(12, 24, 15)], "weekly") == (T(12, 31, 15), "schedule")
+    assert p([T(12, 18)], "biweekly") == (T(1, 1, 19, 2027), "schedule")
+    assert p([T(12, 27)], "biweekly") == (force, "forced")                                # would be after the forced wipe
+    assert p([T(12, 3, 20)], "monthly") == p([T(12, 9)]) == (force, "forced")
+    assert p([T(12, 4, 20)], "weekly") == (force, "forced")                               # it skipped its week
+    assert p([T(12, 21, 11)], "weekly") is None                                           # due an hour ago: wait and see
+    assert p([T(11, 20)], "weekly") is None and p([T(10, 1)]) is None                     # not wiped at the last forced wipe
+    assert p([T(12, 21, 15), T(12, 21, 18)], "weekly") == (T(12, 28, 18), "schedule")    # wiped twice in a day
+    # Mondays, with January's forced wipe since: Mondays go on
+    assert p([T(12, 21), T(12, 28), T(1, 4, 19, 2027), T(1, 7, 20, 2027)], "weekly", T(1, 8, 12, 2027)) == (T(1, 11, 19, 2027), "history")
+
+
+def test_next_wipe_run_and_backtest(conn):
+    from launcherdb import current, wipe_next
+    utc = dt.timezone.utc
+    start, now = dt.datetime(2026, 12, 9, tzinfo=utc), dt.datetime(2026, 12, 28, 13, tzinfo=utc)
+    mon = [dt.datetime(2026, 12, d, 15, tzinfo=utc) for d in (14, 21)]
+    with conn.cursor() as cur:
+        ids = [_wipe_server(cur, 20 + i, start, tags=t) for i, t in enumerate((["weekly"], None, ["weekly"], None))]
+        for sid, wipes in zip(ids, (mon, [dt.datetime(2026, 12, 3, 20, tzinfo=utc)], [dt.datetime(2026, 12, 12, 1, tzinfo=utc)], [])):
+            for at in wipes:
+                cur.execute("INSERT INTO server_wipes VALUES (%s, %s, 'born', %s, %s, %s)", (sid, at.date(), at + dt.timedelta(hours=1), now, at))
+            cur.execute("UPDATE servers SET wiped_at = %s, last_seen = %s WHERE id = %s", (wipes[-1] if wipes else None, now, sid))
+            cur.execute("INSERT INTO player_checks (server_id, checked_at, steam_players, online) VALUES (%s, %s, 5, true)", (sid, now))
+        cur.execute("UPDATE servers SET next_wipe_at = now(), next_wipe_from = 'schedule' WHERE id = %s", (ids[3],))   # out of date
+    conn.commit()
+    rep = wipe_next.run(conn, now)
+    assert rep["estimates"] == {"history": 1, "forced": 2}
+    assert rep["backtest"]["schedule"] == {"checked": 2, "within_2h_pct": 50, "within_day_pct": 50, "earlier_pct": 0,
+                                           "later_pct": 0, "no_wipe_yet_pct": 50}
+    current.refresh(conn, now)
+    with conn.cursor() as cur:
+        cur.execute("SELECT next_wipe_at, next_wipe_from FROM server_current ORDER BY server_id")
+        force = dt.datetime(2027, 1, 7, 19, tzinfo=utc)
+        assert cur.fetchall() == [(dt.datetime(2026, 12, 28, 15, tzinfo=utc), "history"), (force, "forced"), (force, "forced"), (None, None)]
+    from launcherdb import gamehub
+    r = {"tags": ["weekly"], "ip": "1.1.1.1", "game_port": 1, "query_port": 1, "server_id": 1, "name": "x", "map": "m", "players": 1,
+         "max_players": 2, "version": "1", "country": "DE", "password": False, "official": False, "trust_score": 90, "wipe_date": None,
+         "wiped_at": mon[1], "restart_every_min": None, "restart_at_min": None, "rtt_ms": 1, "last_populated": None, "typical_players": None,
+         "discord": None, "has_settings": False, "discord_code": None, "discord_name": None, "discord_members": None, "discord_online": None,
+         "discord_status": None, "queue": 0, "next_wipe_at": mon[1] + dt.timedelta(days=7), "next_wipe_from": "history"}
+    x = gamehub.rust_out(r, now)["rust"]
+    assert (x["nextWipe"], x["nextWipeFrom"]) == (int((mon[1] + dt.timedelta(days=7)).timestamp() * 1000), "history")
+    x = gamehub.rust_out(r, now + dt.timedelta(hours=3))["rust"]
+    assert x["nextWipe"] is None and x["nextWipeFrom"] is None                             # passed
+
+
+def test_hosting_month(conn, tmp_path):
+    from launcherdb import db, hosts_month as hm, status
+    assert hm.bounds("2026-12") == (dt.date(2026, 12, 1), dt.date(2026, 12, 31)) and hm.bounds("2026-02")[1] == dt.date(2026, 2, 28)
+    assert hm.before("2027-01") == "2026-12"
+    with conn.cursor() as cur:
+        for i in range(20):                                   # 9 to 28 December
+            d = dt.date(2026, 12, 9) + dt.timedelta(days=i)
+            for host, n, new in (("HostA", 100 + i, 2), ("HostB", 50, 0)) + ((("Late", 7, 7),) if i == 19 else ()):
+                cur.execute("INSERT INTO host_daily VALUES (%s, %s, 'game_host', %s, %s, %s, %s, 1, 0, 0, 0, 0)",
+                            (d, host, n, n // 2, new, None if i > 16 else 1))
+        for port, host, players in ((1, "HostA", 30), (2, "HostA", 12), (3, "HostB", 8)):
+            sid = _wipe_server(cur, port, dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc), "dayz")
+            cur.execute("UPDATE servers SET ip = %s WHERE id = %s", (f"10.97.0.{port}", sid))
+            cur.execute("INSERT INTO ip_info (ip, provider, provider_kind) VALUES (%s, %s, 'game_host')", (f"10.97.0.{port}", host))
+            for i in range(20):
+                cur.execute("INSERT INTO server_snapshots (server_id, date, players_sum, checks) VALUES (%s, %s, %s, 12)",
+                            (sid, dt.date(2026, 12, 9) + dt.timedelta(days=i), players * 12))
+    conn.commit()
+    now = dt.datetime(2026, 12, 29, 1, tzinfo=dt.timezone.utc)
+    r = hm.run_and_log(conn, now)
+    assert (r["from"], r["to"], r["days"], r["gone_until"]) == ("2026-12-09", "2026-12-28", 20, "2026-12-25")
+    rows = {x[0]: dict(zip(r["columns"], x)) for x in r["hosts"]}
+    assert (rows["HostA"]["servers"], rows["HostA"]["start"], rows["HostA"]["players"], rows["HostA"]["new"], rows["HostA"]["gone"]) == (116, 103, 42, 40, 17)
+    assert rows["Late"]["servers"] == 1 and rows["HostB"]["players"] == 8
+    assert hm.run_and_log(conn, now + dt.timedelta(hours=2)) is None                       # once a day
+    hm.run_and_log(conn, now + dt.timedelta(days=5))                                      # 3 January: both months, January is empty
+    import json
+    assert json.loads(db.meta_get(conn, "hosts_month:2026-12"))["computed"] == "2027-01-03" and not db.meta_get(conn, "hosts_month:2027-01")
+    text = hm.markdown({"dayz": r}, "2026-12")
+    assert "# Game server hosting, December 2026" in text and "| HostA | 116 |" in text and "+13%" in text and "IPinfo" in text
+    assert "No figures" in hm.markdown({}, "2026-11")
+    # what the backup service writes
+    assert status.backup_state(str(tmp_path)) is None
+    (tmp_path / "last-backup.txt").write_text("2026-12-28T03:30Z ok launcherdb-x.sql.gz 116 MB\n")
+    (tmp_path / "offsite-last.txt").write_text("2026-12-28T03:31Z FAILED launcherdb-x.sql.gz: token ok expired\n")
+    assert status.backup_state(str(tmp_path)) == {"at": "2026-12-28T03:30Z", "ok": True, "offsite_ok": False}

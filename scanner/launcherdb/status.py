@@ -9,6 +9,7 @@ import datetime as dt
 import json
 from decimal import Decimal
 import logging
+import os
 
 from . import config, db
 
@@ -657,3 +658,29 @@ def log_status(full: bool = False) -> None:
                      + json.dumps(summary(), separators=(",", ":"), default=_jsonable))
     except Exception:  # noqa: BLE001 - status must never break scanning
         log.exception("Could not build status summary")
+
+
+def backup_state(folder: str | None = None) -> dict | None:
+    """Whether the last database backup and its off-site copy worked, from the notes the backup service leaves."""
+    d = folder or config.BACKUP_DIR
+
+    def read(name: str) -> str:
+        try:
+            return open(os.path.join(d, name), encoding="utf-8", errors="replace").read().strip()
+        except OSError:
+            return ""
+    last, off = read("last-backup.txt"), read("offsite-last.txt")
+    if not last:
+        return None
+    return {"at": last.split(" ")[0], "ok": last.split(" ")[1:2] == ["ok"], "offsite_ok": off.split(" ")[1:2] == ["ok"] if off else None}
+
+
+def note_backups(conn) -> None:
+    """For /v1/health: the API can't see the backup folder, DayZ's scanner can."""
+    try:
+        b = backup_state()
+        if b:
+            db.meta_set(conn, "backup_status", json.dumps(b))
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Backup state failed")

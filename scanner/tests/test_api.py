@@ -55,6 +55,7 @@ def client(monkeypatch):
 
     api.KEYS.__init__()
     api._cache.clear()
+    api._health.update(at=0.0, body=None)
     with TestClient(api.app) as tc:
         yield tc
 
@@ -64,7 +65,8 @@ def H(key=OWNER):
 
 
 def test_keys_are_required_and_checked(client):
-    assert client.get("/v1/health").json()["ok"] is True
+    h = client.get("/v1/health").json()
+    assert h["ok"] is True and h["games"]["dayz"]["problem"] is None and "version" in h and h["backup"] is None
     r = client.get("/v1/dayz/servers")
     assert r.status_code == 401 and "API key" in r.json()["error"]
     assert client.get("/v1/dayz/servers", headers=H("ldb_nope")).status_code == 401
@@ -138,6 +140,10 @@ def test_history_stats_mods_and_rust(client):
     assert client.get("/v1/rust/admin/mod-usage", headers=H()).status_code in (401, 403, 404)
     assert client.get("/v1/dayz/admin/hosts").status_code == 401
     assert client.get("/v1/dayz/admin/updates").status_code == 401
+    assert client.get("/v1/dayz/admin/hosts/month").status_code == 401 and client.get("/v1/admin/hosting-report").status_code == 401
+    assert client.get("/v1/dayz/admin/hosts/month?month=2026-12", headers=H()).json()["report"] is None
+    assert client.get("/v1/dayz/admin/hosts/month?month=2026-13", headers=H()).status_code == 400
+    assert "No figures" in client.get("/v1/admin/hosting-report", headers=H()).text
     assert client.get("/v1/dayz/admin/wipes").status_code == 401
     assert client.get("/v1/dayz/admin/wipes", headers=H()).json()["summary"] is None
     assert client.get("/v1/dayz/admin/updates", headers=H()).json()["checks"] == []
@@ -562,7 +568,7 @@ def test_rust_and_7dtd_launcher_feeds(client):
     assert doc["game"] == "rust" and [s["name"] for s in doc["servers"]] == ["Big 2x | EU", "Plain"]
     big, plain = doc["servers"]
     assert big["address"] == "10.6.0.1:28015" and big["queryPort"] == 28017 and big["queue"] == 12
-    assert big["rust"] == {"lastWipe": 1795712288000, "wipeCycle": "monthly", "teamLimit": 16, "gatherRate": 2,
+    assert big["rust"] == {"lastWipe": 1795712288000, "nextWipe": None, "nextWipeFrom": None, "wipeCycle": "monthly", "teamLimit": 16, "gatherRate": 2,
                            "modes": ["vanilla", "softcore", "modded"], "region": "EU", "queue": 12}
     assert plain["rust"]["teamLimit"] is None and plain["rust"]["gatherRate"] is None and plain["rust"]["modes"] == []
 

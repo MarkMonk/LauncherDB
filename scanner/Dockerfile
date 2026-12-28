@@ -9,6 +9,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY launcherdb ./launcherdb
 
+ARG GIT_SHA=
+ENV GIT_SHA=$GIT_SHA
+
 RUN useradd --create-home --uid 10001 scanner
 USER scanner
 
