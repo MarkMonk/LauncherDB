@@ -409,7 +409,7 @@ def health():
     for g in config.GAMES:
         try:
             r = _one(g, """SELECT (SELECT max(checked_at) FROM server_current) AS last_check,
-                                  (SELECT error FROM scan_runs WHERE finished_at IS NOT NULL AND error IS DISTINCT FROM %s
+                                  (SELECT error FROM scan_runs WHERE kind IN ('full', 'light') AND finished_at IS NOT NULL AND error IS DISTINCT FROM %s
                                    ORDER BY id DESC LIMIT 1) AS error""", ("interrupted (scanner restarted)",))
             out["games"][g] = {"last_check": r["last_check"],
                                "problem": None if not r["error"] else "source_frozen" if scum_master.STALE_PREFIX in r["error"] else "failing"}

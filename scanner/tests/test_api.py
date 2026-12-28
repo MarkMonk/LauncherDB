@@ -67,6 +67,16 @@ def H(key=OWNER):
 def test_keys_are_required_and_checked(client):
     h = client.get("/v1/health").json()
     assert h["ok"] is True and h["games"]["dayz"]["problem"] is None and "version" in h and h["backup"] is None
+    from launcherdb import api, config, db
+    c = db.connect()
+    with c.cursor() as cur:
+        cur.execute("""INSERT INTO scan_runs (kind, finished_at, error) VALUES ('light', now(), 'StaleList: list stale: same as before'),
+                       ('import', now(), NULL), ('light', now(), 'interrupted (scanner restarted)')""")
+        cur.execute("INSERT INTO meta (key, value) VALUES ('backup_status', '{\"ok\": false}')")
+    c.commit(); c.close()
+    api._health.update(at=0.0)
+    h = client.get("/v1/health").json()
+    assert h["games"]["dayz"]["problem"] == "source_frozen" and h["backup"] == {"ok": False}
     r = client.get("/v1/dayz/servers")
     assert r.status_code == 401 and "API key" in r.json()["error"]
     assert client.get("/v1/dayz/servers", headers=H("ldb_nope")).status_code == 401
