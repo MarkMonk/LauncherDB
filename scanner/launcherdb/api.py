@@ -470,7 +470,8 @@ def launcher_servers(request: Request, game: str = "dayz"):
       platforms, cluster, in-game day, CurseForge mod IDs. ARK servers can't be queried by
       address, so this is all a launcher gets; other hosts' servers aren't covered.
     - `game=rust`: address, queue, official, password, plus `rust`: last wipe, wipe cycle, team
-      limit, gather rate (from the name), modes and region.
+      limit, gather rate (from the name), modes and region. `tags` has `secure` where every player needs TPM and
+      Secure Boot.
     - `game=7dtd`: address, world, difficulty, PvP mode, language, EAC, crossplay, modded
       (null when the server never sent its settings).
 

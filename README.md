@@ -45,7 +45,8 @@ What differs for Rust:
   Oxide / Carbon / modded tags are kept instead.
 - **Tags** (`rust_tags.py`): max / current players and queue (`mp`, `cp`, `qp`), the **last wipe
   time** (`born`, stored exactly in `servers.wiped_at` and in `server_wipes` with source `born`),
-  game mode (`gm`), protocol and build, browser tags written out (wipe schedule, difficulty, PvE,
+  game mode (`gm`), system checks (`sc`, stored as `secure` when TPM and Secure Boot are required
+  of every player), protocol and build, browser tags written out (wipe schedule, difficulty, PvE,
   modded, Oxide/Carbon, also from the compressed `^w^v...` form), and region. Stored in
   `servers.tags` as e.g. `weekly, vanilla, oxide, modded, EU, gm:vanilla`.
 - **Server details** (`rust_details.py`, from A2S_RULES; tested 25 Dec 2026, 97% of servers answer):

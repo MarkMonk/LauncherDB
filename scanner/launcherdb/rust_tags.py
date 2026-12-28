@@ -7,6 +7,9 @@ A Rust server's keywords look like
   v / cs         network protocol / build
   ts             team size limit (0 = none)
   pt             transport (rak, sw); st status (ok, rst = restarting); h assembly hash
+  sc             system checks: +1 required of every player (TPM and Secure Boot, the browser's "Secure"
+                 tag; server.useServerWideRequiredSystemConfig), +2 per player. Worked out on
+                 28 Dec 2026: 9 servers Facepunch named as Secure sent sc3, 5 others sc2; not in its table
   gm             game mode (vanilla, softcore, hardcore, ...)
   ^x^y...        browser tags in compressed form (^w weekly, ^o Oxide, ^z modded, ...);
                  older servers write them out ("weekly,vanilla,EU")
@@ -36,7 +39,7 @@ WIPE_SCHEDULES = ("monthly", "biweekly", "weekly")
 DIFFICULTIES = ("vanilla", "hardcore", "softcore")
 REGIONS = ("NA", "SA", "EU", "WA", "EA", "OC", "AF")
 _KNOWN = set(COMPRESSED.values())
-_NUM = re.compile(r"^(mp|cp|qp|v|cs|ts|born)(\d+)$")
+_NUM = re.compile(r"^(mp|cp|qp|v|cs|ts|sc|born)(\d+)$")
 _OFFICIAL_NAME = re.compile(r"^\W*(\[[^\]]*\]\s*)?facepunch\b", re.I)
 
 
@@ -57,6 +60,7 @@ class RustTags:
     difficulty: str | None = None
     region: str | None = None
     framework: str | None = None           # oxide / carbon
+    secure: bool | None = None             # TPM and Secure Boot required of every player; None: not sent
     modded: bool = False
     pve: bool = False
     restarting: bool = False
@@ -91,6 +95,8 @@ def parse(raw: str | None, name: str | None = None) -> RustTags:
                 t.protocol = val
             elif key == "ts" and val <= 9999:
                 t.team_limit = val
+            elif key == "sc":
+                t.secure = bool(val & 1)
             elif key == "cs":
                 t.build = val
             elif key == "born" and 1_300_000_000 < val < 4_000_000_000:
@@ -118,5 +124,6 @@ def parse(raw: str | None, name: str | None = None) -> RustTags:
     t.pve = "pve" in t.labels
     t.official = t.official or bool(name and _OFFICIAL_NAME.search(name))
     t.tags = t.labels + ([t.region] if t.region else []) + ([f"gm:{t.game_mode}"] if t.game_mode else []) \
-        + ([f"team:{t.team_limit}"] if t.team_limit is not None else [])
+        + ([f"team:{t.team_limit}"] if t.team_limit is not None else []) \
+        + (["secure"] if t.secure else [])
     return t

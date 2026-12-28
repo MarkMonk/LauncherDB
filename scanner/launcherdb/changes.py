@@ -7,7 +7,7 @@ good. Quick checks don't take part.
 
 Watched, all games: name (ignoring clocks and player counts in it), map, version, slots, password.
   DayZ                perspective, battleye, day/night speed, mods
-  Rust                browser tags (wipe schedule, team limit, mode, modded, region ...)
+  Rust                browser tags (wipe schedule, team limit, mode, modded, region ...), secure
   7 Days to Die       XP, loot, blood moon, land claims, zombies, world size, day length, killing
                       mode, EAC (every check); description, website, region, language, difficulty,
                       world, crossplay, modded (daily full scan)
@@ -56,7 +56,8 @@ def watched(res, tags) -> dict:
         if res.mods_source == "a2s":   # DZSA's copy can be older than the server's own list
             mods = res.mods
     elif config.IS_RUST:
-        out["tags"] = sorted(set(tags.tags)) if tags and tags.tags else None
+        if tags:   # "secure" on its own: read since 28 Dec 2026, so its first sight isn't a change of tags
+            out |= {"tags": sorted(set(tags.tags) - {"secure"}) or None, "secure": tags.secure}
     elif config.IS_SDTD:
         li = sdtd_list.parse(s.gametype, s.game_port, s.max_players) or {}
         out |= {k: li.get(k) for k in _SDTD_LIST}

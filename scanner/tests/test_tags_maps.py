@@ -55,6 +55,36 @@ def test_rust_tags():
     assert rust_tags.parse("born12", None).born is None          # not a real time
 
 
+def test_rust_secure_flag():
+    """Keywords of two Facepunch servers on 28 Dec 2026: EU 3 has the Secure tag, EU 2 doesn't."""
+    from launcherdb import rust_tags
+    kw = "mp400,ptrak,$r?,v2638,^m,^v,^t,gmrust,cs133097-3ba643,sc%s,ts8"
+    on, off = (rust_tags.parse(kw % n, "[EU] Facepunch") for n in (3, 2))
+    assert on.secure is True and off.secure is False
+    assert on.tags == off.tags + ["secure"] and off.team_limit == 8
+    assert rust_tags.parse(kw % 1).secure is True and rust_tags.parse(kw % 0).secure is False
+    old = rust_tags.parse("mp50,cp0,weekly,cs133097")
+    assert old.secure is None and "secure" not in old.tags
+
+
+def test_rust_secure_is_not_recorded_as_a_change_of_tags(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from launcherdb import changes, config, rust_tags
+    monkeypatch.setattr(config, "IS_DAYZ", False)
+    monkeypatch.setattr(config, "IS_RUST", True)
+    info = NS(name="A", map="m", version="1", max_players=50, password=False)
+
+    def seen(kw):
+        return changes.watched(NS(info=info, listed=None, settings=None, mods_source=None), rust_tags.parse(kw))
+
+    before = seen("weekly,^o")                                   # what was stored before sc was read
+    first = seen("weekly,^o,sc3")
+    assert changes.diff(before, first) == [] and first["secure"] is True
+    assert changes.diff(first, seen("weekly,^o,sc2")) == [("secure", True, False)]
+    assert first["tags"] == ["oxide", "weekly"]
+
+
 def test_7dtd_settings():
     from launcherdb import sdtd
     t = sdtd.parse({"ServerDescription": "x", "ServerWebsiteURL": "https://discord.gg/abc", "region": "NorthAmericaEast",
