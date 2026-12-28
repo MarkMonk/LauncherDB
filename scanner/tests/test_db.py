@@ -906,7 +906,7 @@ async def test_scum_check_reads_the_master_list_into_its_own_schema(conn, monkey
     sc = db.connect()
     db.init_schema(sc)
     blob = reply(record(b"SCUM Server Official Beginner #1 - Europe", True, 20098, 40, 64, (4, 4, 4, 4), cls=0),
-                 record(b"[EU] Wasteland | PVE | x3 Loot | discord.gg/wl", False, 7777, 55, 128, (4, 4, 4, 5)))
+                 record(b"[EU] Wasteland | PVE | x3 Loot | discord.gg/wl", False, 7777, 55, 128, (4, 4, 4, 5), flags=98))
 
     async def ask(host, port, timeout):
         return blob
@@ -932,9 +932,37 @@ async def test_scum_check_reads_the_master_list_into_its_own_schema(conn, monkey
         assert cur.fetchone() == (2, 95)
         cur.execute("SELECT servers_listed, servers_answered FROM scan_runs WHERE kind = 'full'")
         assert cur.fetchone() == (2, 2)
+        cur.execute("SELECT array_agg(password ORDER BY ip) FROM server_current")
+        assert cur.fetchone()[0] == [False, True]
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM public.servers")
         assert cur.fetchone()[0] == 0
+
+    # Data from before the lock was read: every server stored as open. Corrected without false changes.
+    from launcherdb import current, scum_cleanup
+    with sc.cursor() as cur:
+        cur.execute("""UPDATE server_state SET state = state || '{"password": false}'""")
+        cur.execute("UPDATE server_snapshots SET password = false")
+    sc.commit()
+    scum_cleanup.fix_passwords_once(sc)
+    current.refresh(sc)
+    with sc.cursor() as cur:
+        cur.execute("SELECT array_agg(password ORDER BY ip) FROM server_current")
+        assert cur.fetchone()[0] == [False, True]            # right before the next check, from the stored flags
+    monkeypatch.setattr(scum_master, "_seen", scum_master.collections.deque(maxlen=6))
+    monkeypatch.setattr(scum_master, "_load_seen", lambda: None)
+    await scan.full_scan()
+    with sc.cursor() as cur:
+        cur.execute("SELECT count(*) FROM server_changes WHERE field = 'password'")
+        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT count(*) FROM server_state WHERE state ? 'password'")
+        assert cur.fetchone()[0] == 2
+        cur.execute("""UPDATE server_state SET state = state || '{"password": false}'""")
+    sc.commit()
+    scum_cleanup.fix_passwords_once(sc)                      # runs once only
+    with sc.cursor() as cur:
+        cur.execute("SELECT count(*) FROM server_state WHERE state ? 'password'")
+        assert cur.fetchone()[0] == 2
     sc.close()
 
 

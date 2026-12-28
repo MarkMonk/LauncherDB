@@ -9,9 +9,9 @@ from launcherdb import scum_master
 
 
 def record(name=b"SCUM Test Server", long=False, port=7777, players=7, max_players=64, ip=(203, 0, 113, 5),
-           cls=1, end=b"\x00\xef\xbe"):
+           cls=1, end=b"\x00\xef\xbe", flags=0x40):
     return (bytes(reversed(ip)) + struct.pack("<H", port) + bytes([cls]) + b"\xad\xde"
-            + (b"\x43\x53\x01" if long else b"") + bytes([players, max_players]) + b"\x40"
+            + (b"\x43\x53\x01" if long else b"") + bytes([players, max_players, flags])
             + (b"\x00" if long else b"") + struct.pack("<b", 2) + struct.pack("<f", 13.5)
             + struct.pack("<f", 30.5) + b"\x00\x00" + struct.pack("<IBB", 160241 << 4, 4, 3)
             + bytes([len(name)]) + name + end)
@@ -51,6 +51,14 @@ def test_mixed_records_keep_boundaries():
     assert all((r.players, r.max_players, r.playstyle, r.flags, r.server_class) == (7, 64, 2, 64, 1) for r in recs)
     assert recs[0].settings() == {"server_class": "1", "playstyle": "2", "flags": "64", "tps": "30.5",
                                   "time": "13:30", "record": "short"}
+
+
+def test_password_lock():
+    """Flags of servers compared with the in-game list on 28 Dec 2026."""
+    for flags, locked in [(98, True), (34, True), (112, False), (96, False)]:
+        for long in (False, True):
+            (r,) = scum_master.parse(reply(record(long=long, flags=flags)))
+            assert (r.flags, r.password) == (flags, locked)
 
 
 def test_malformed_replies_are_rejected():

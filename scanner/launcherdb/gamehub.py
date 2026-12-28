@@ -188,12 +188,12 @@ def build(servers: list[dict], mods: list[dict], now: dt.datetime, attribution: 
 # SCUM servers come from SCUM's own master list (scum_master.py), not Steam: no queries, no
 # mods, no player lists. The address is the one the master list gives, which is what SCUM's own
 # browser joins. Play style comes from the name (pvp / pve / pvp-pve), as the master record's
-# play-style number isn't documented; password isn't known, so it's left out.
+# play-style number isn't documented; the password lock is one of its flags.
 
 SCUM_SQL = """
 SELECT c.server_id, host(c.ip) AS ip, c.game_port, c.query_port, c.name, c.players, c.max_players,
        c.version, coalesce(c.game_time, nullif(c.settings->>'time', '')) AS game_time, c.country,
-       c.official, c.tags, c.trust_score, c.wipe_date, c.restart_every_min, c.rtt_ms, c.last_populated,
+       c.password, c.official, c.tags, c.trust_score, c.wipe_date, c.restart_every_min, c.rtt_ms, c.last_populated,
        c.typical_players, c.discord,
        d.code AS discord_code, d.guild_name AS discord_name, d.members AS discord_members,
        d.online AS discord_online, d.status AS discord_status
@@ -216,6 +216,7 @@ def scum_out(r: dict) -> dict:
         "version": r["version"],
         "country": r["country"],
         "region": region(r["country"], r["rtt_ms"]),
+        "passwordProtected": r["password"],
         "official": r["official"],
         "playstyle": next((p for p in SCUM_PLAYSTYLES if p in tags), None),
         "gameTime": r["game_time"],

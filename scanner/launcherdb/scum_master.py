@@ -12,7 +12,7 @@ which tests it against records captured from the proxies in Oct 2026):
     short record                      long record (newer servers; +4 on later fields)
     +9   players                      +12 players
     +10  max players                  +13 max players
-    +11  flags                        +14 flags
+    +11  flags (0x02: password)       +14 flags
     +12  play style (signed)          +16
     +13  in-game time, float hours    +17
     +17  ticks per second, float      +21
@@ -52,6 +52,7 @@ MARKER = b"\xad\xde"
 END = b"\x00\xef\xbe"
 OLD_END = b"\xef\xbe"
 MAX_SKIPS = 20
+FLAG_PASSWORD = 0x02      # checked against the in-game list on 28 Dec 2026 (4 locked, 4 open servers)
 MAX_SKIPPED_SHARE = 0.02
 TAIL_SLACK = 256          # unreadable bytes at the very end that are dropped quietly-ish
 
@@ -70,6 +71,10 @@ class Record:
     version: str
     name: str
     long: bool
+
+    @property
+    def password(self) -> bool:
+        return bool(self.flags & FLAG_PASSWORD)
 
     @property
     def clock(self) -> str:
@@ -328,4 +333,4 @@ def info_for(s: steam.ListedServer) -> a2s.ServerInfo | None:
     if r is None:
         return None
     return a2s.ServerInfo(r.name, "SCUM", "SCUM", "SCUM", config.APP_ID, r.players, r.max_players, 0, "d", "w",
-                          False, False, r.version, game_port=r.port, keywords=f"playstyle:{r.playstyle}")
+                          r.password, False, r.version, game_port=r.port, keywords=f"playstyle:{r.playstyle}")

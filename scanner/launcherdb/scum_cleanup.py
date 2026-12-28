@@ -16,7 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 
-from . import db
+from . import db, scum_master
 
 log = logging.getLogger(__name__)
 
@@ -78,3 +78,32 @@ def run_once() -> None:
         log.exception("SCUM frozen-list cleanup failed")
     finally:
         conn.close()
+
+
+PASSWORD_KEY = "scum_password_from_flags"
+
+
+def fix_passwords_once(conn) -> None:
+    """One-off: until 28 Dec 2026 every SCUM server was stored as having no password, because the
+    lock (flags 0x02, scum_master.py) wasn't read. Forget that value, so the correction isn't
+    recorded as ~1,900 servers adding a password, and fill in the newest day from the stored
+    flags. Never raises."""
+    try:
+        if db.meta_get(conn, PASSWORD_KEY):
+            return
+        with conn.cursor() as cur:
+            cur.execute("UPDATE server_state SET state = state - 'password' WHERE state ? 'password'")
+            states = cur.rowcount
+            cur.execute("UPDATE server_snapshots SET password = NULL WHERE password IS NOT NULL")
+            days = cur.rowcount
+            cur.execute("""UPDATE server_snapshots n SET password = ((s.settings->>'flags')::int & %s) <> 0
+                           FROM servers s
+                           WHERE s.id = n.server_id AND n.date = (SELECT max(date) FROM server_snapshots)
+                             AND s.settings->>'flags' ~ '^[0-9]+$'""", (scum_master.FLAG_PASSWORD,))
+            filled = cur.rowcount
+        db.meta_set(conn, PASSWORD_KEY, dt.datetime.now(dt.timezone.utc).isoformat())   # commits it all
+        log.info("SCUM passwords: forgot %d wrong states and %d wrong days, filled %d from the flags",
+                 states, days, filled)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        log.exception("Correcting the stored SCUM passwords failed")

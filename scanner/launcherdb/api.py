@@ -461,7 +461,7 @@ def launcher_servers(request: Request, game: str = "dayz"):
 
     - `game=dayz` (default): DayZ servers with mod names and sizes.
     - `game=scum`: SCUM servers from SCUM's own master list (address, players, version, country,
-      official, playstyle from the name, in-game time, trust, wipe date, Discord).
+      official, password, playstyle from the name, in-game time, trust, wipe date, Discord).
     - `game=pz`: Project Zomboid public dedicated servers (hidden and player-hosted left out):
       address, query port, map, build, PvP, modded, whitelist, mod count, trust, wipe date, Discord.
       Mod names and the description aren't included: read them from the server (A2S_RULES).

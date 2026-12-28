@@ -84,7 +84,8 @@ What differs for SCUM (`scum.py`, `scum_master.py`):
   `vanilla`, `hardcore`, `roleplay`, `beginner`, `modded`, `loot:x<n>` (multipliers 1-50 such
   as "x3" or "5x"), plus `playstyle:<n>` from the record.
 - **Record fields kept** in `servers.settings` (`server_class`, `playstyle`, `flags`, `tps`,
-  `time`, `record`). Their meanings aren't documented: the full scan logs how they're spread
+  `time`, `record`). Flag 0x02 is the password lock (`passwordProtected` in the launcher feed); the
+  other meanings aren't documented: the full scan logs how they're spread
   for official and community servers, and `SCUM sample:` lines, to work them out.
 - **No Workshop**: mods are copied onto servers by hand, so mod lists, DZSA and change notes
   are off.

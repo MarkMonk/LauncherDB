@@ -291,11 +291,11 @@ def test_scum_launcher_feed(client):
                 sid = cur.fetchone()[0]
                 cur.execute("""INSERT INTO server_current (server_id, checked_at, name, ip, game_port, query_port,
                                    online, players, max_players, version, official, tags, trust_score, country,
-                                   settings, wipe_date, rtt_ms)
+                                   settings, wipe_date, rtt_ms, password)
                                VALUES (%s, now(), %s, %s, 7002, 7002, %s, %s, 128, '1.3.6.4', %s, %s, %s, 'DE',
-                                       '{"time": "18:09", "playstyle": "2"}', %s, 30)""",
+                                       '{"time": "18:09", "playstyle": "2"}', %s, 30, %s)""",
                             (sid, name, f"10.9.9.{i + 1}", online, players, "Official" in name, tags, trust,
-                             dt.date(2026, 12, 12) if i == 0 else None))
+                             dt.date(2026, 12, 12) if i == 0 else None, i == 0))
         c.commit()
         c.close()
     finally:
@@ -316,6 +316,7 @@ def test_scum_launcher_feed(client):
     assert doc["servers"][0]["playstyle"] is None and doc["servers"][0]["official"] is True
     assert set(wild) >= {"id", "address", "name", "players", "maxPlayers", "version", "country", "official",
                          "playstyle", "gameTime", "trust", "wipeDate", "restartEveryMin"}
+    assert [s["passwordProtected"] for s in doc["servers"]] == [False, True]
     assert gamehub.SCUM_PLAYSTYLES[0] == "pvp-pve"
 
     again = client.get("/v1/servers?game=scum", headers={"If-None-Match": r.headers["etag"]})

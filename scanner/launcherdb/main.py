@@ -188,6 +188,9 @@ def serve() -> None:
     except Exception:  # noqa: BLE001
         conn.rollback()
         log.exception("Copying the old mod lists failed; the old table is untouched")
+    if config.IS_SCUM:   # before anything compares or shows the lock
+        from . import scum_cleanup
+        scum_cleanup.fix_passwords_once(conn)
     scan.analyse(conn)   # apply exclusion and threshold changes now, not at the next check
     _history_catch_up(conn)
     conn.close()

@@ -10,7 +10,8 @@ What's different from the other games:
 - Gamepires' own servers are named "SCUM Server Official ..." (Beginner, Hardcore, ...);
   everything else is community-run (mostly G-Portal, the official host, and Nitrado etc.).
 - The master record's extra fields are kept in servers.settings (server_class, playstyle,
-  flags, tps, time); their meanings aren't documented, so the full scan logs how they're
+  flags, tps, time); apart from the password lock (flag 0x02, scum_master.py) their meanings
+  aren't documented, so the full scan logs how they're
   spread (and against official names) to work them out.
 - Tags come from the name, where SCUM admins advertise their rules: pvp, pve, pvp-pve,
   vanilla, hardcore, roleplay, beginner, modded, loot:x<n>, plus playstyle:<n>.
