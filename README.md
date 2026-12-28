@@ -438,8 +438,7 @@ the 16th. Logged as `LAUNCHERDB_HOSTS_MONTH`; `GET /v1/admin/hosting-report?mont
 report, `GET /v1/{game}/admin/hosts/month` the figures. Owner only.
 
 **Next Rust wipe (`wipe_next.py`).** An estimate per server, in the launcher feed as `rust.nextWipe` (Unix ms) and
-`rust.nextWipeFrom`: `history` (its own past wipes keep a rhythm) or `forced_wipe` (it has a rhythm, but Facepunch's
-monthly forced wipe, first Thursday, 19:00 UK time, comes first). `null` when we can't say with some confidence or the
+`rust.nextWipeFrom`: `history` (its own past wipes keep a rhythm). Other kinds are worked out and measured but not shown. `null` when we can't say with some confidence or the
 time has passed: going by the weekly tag alone was right to the day only 42% of the time. Once a day the rule is held against wipes that did happen: `LAUNCHERDB_NEXTWIPE` in the log.
 
 **Game updates (`updates.py`).** `version_checks` keeps the versions running at every regular check, for
@@ -588,6 +587,14 @@ answer web requests.
   hosting, duplicates, recent checks and restarts, BattleMetrics figures and hidden servers,
   and manages keys. Make a key: `POST /v1/admin/keys {"name": "...", "per_minute": 60,
   "per_day": 10000}`; the key is shown once. Revoke: `DELETE /v1/admin/keys/{id}`.
+- **Server owners (`owners.py`, `owner_api.py`, `/v1/owner/...`).** For the website: sign in with Steam, ask for a
+  code for a server, put it in the server's name for one restart. Any check that reads the name links the server to the
+  account, and `POST /v1/owner/claims/{id}/look` asks the server at once (not SCUM or ARK). One owner per server, the
+  newest proof wins. When an address seems to have a new tenant (`server_handovers`, resold) or wasn't listed for 30
+  days, the owner has to prove it again. Only our website's origin may use it (`OWNER_ORIGINS`), with a cookie its
+  scripts can't read. Kept: Steam ID, sign-in times, servers; no name, e-mail or IP address. `DELETE /v1/owner/me`
+  removes it all (backups keep it up to 30 days more). Tables are in the schema `owners`. With the owner key:
+  `GET /v1/admin/owned-servers`, `DELETE /v1/admin/owned-servers/{game}/{id}`.
 - **Limits.** Per key per minute and per day; usage is saved to `api_usage` every minute.
 - **Caching.** Answers are cached 60 s and carry an `ETag`; send it in `If-None-Match` to get
   `304 Not Modified`. Data changes once per check (every 2 hours; SCUM, ARK and Project Zomboid every 30 minutes; DayZ, Rust and 7 Days to Die servers with recent players every 30 minutes, and those with players now about every 10, through quick checks).

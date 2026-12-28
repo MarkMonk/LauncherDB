@@ -46,7 +46,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import busy, config, gamehub, hosts_month, mod_report, mod_usage, mod_versions, restarts, scum_master, suspect_counts, uptime
+from . import busy, config, gamehub, hosts_month, mod_report, mod_usage, mod_versions, owner_api, owners, restarts, scum_master, suspect_counts, uptime, wipe_next
 
 log = logging.getLogger(__name__)
 
@@ -305,7 +305,9 @@ def server_out(r: dict, now: dt.datetime) -> dict:
         "trust_score": r["trust_score"],
         "mods": r["mods"],
         "wipe": {"date": r["wipe_date"], "at": r["wiped_at"],
-                 "next_at": r.get("next_wipe_at"), "next_from": r.get("next_wipe_from")},   # Rust, estimated
+                 # Rust, estimated; only the kinds that proved right (wipe_next.SHOWN)
+                 **dict(zip(("next_at", "next_from"), (r.get("next_wipe_at"), r.get("next_wipe_from"))
+                            if r.get("next_wipe_from") in wipe_next.SHOWN else (None, None)))},
         "restart": {"every_minutes": r["restart_every_min"], "first_utc": _hhmm(r["restart_at_min"]),
                     "next_at": nxt},
         "discord": r["discord"],
@@ -339,6 +341,8 @@ async def lifespan(app: FastAPI):
         _pool(g)
     ensure_owner_key()
     KEYS.load(force=True)
+    with _pool("dayz").connection() as conn:
+        owners.ensure(conn)
     stop = threading.Event()
 
     def flusher():
@@ -386,8 +390,26 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"],
-                   allow_headers=["X-API-Key", "If-None-Match"], expose_headers=["ETag"])
+
+
+class _Cors:
+    """Any website may read the public data; only our own may use the server owners' part, with its cookie."""
+
+    def __init__(self, app):
+        self.app = app
+        self.public = CORSMiddleware(app, allow_origins=["*"], allow_methods=["GET"],
+                                     allow_headers=["X-API-Key", "If-None-Match"], expose_headers=["ETag"])
+        self.owner = CORSMiddleware(app, allow_origins=owner_api.ORIGINS, allow_methods=["GET", "POST", "DELETE"],
+                                    allow_headers=["Content-Type"], allow_credentials=True)
+
+    async def __call__(self, scope, receive, send):
+        own = scope["type"] == "http" and scope["path"].startswith("/v1/owner/")
+        await (self.owner if own else self.public)(scope, receive, send)
+
+
+app.add_middleware(_Cors)
+owner_api.pool = _pool
+app.include_router(owner_api.router)
 
 
 @app.exception_handler(HTTPException)
@@ -1192,6 +1214,26 @@ def game_updates(request: Request, game: str, days: int = Query(14, ge=1, le=90)
                 "checks": _rows(g, """SELECT * FROM version_checks WHERE checked_at > now() - make_interval(days => %s)
                                       AND servers >= 5 ORDER BY checked_at DESC, servers DESC""", (days,))}
     return answer(request, build)
+
+
+@app.get("/v1/admin/owned-servers", tags=["owner"])
+def owned_servers(request: Request, key: Key = Depends(require_owner)):
+    """Servers proved by their owners (owners.py), and how many codes are waiting."""
+    return answer(request, lambda: {
+        "servers": _rows("dayz", """SELECT o.game, o.server_id, a.steam_id::text, o.verified_at, o.recheck_since, o.recheck_why
+                                    FROM owners.servers o JOIN owners.accounts a ON a.id = o.account_id ORDER BY o.verified_at DESC"""),
+        "accounts": _one("dayz", "SELECT count(*) AS n FROM owners.accounts")["n"],
+        "waiting": _one("dayz", "SELECT count(*) AS n FROM owners.claims WHERE expires_at > now()")["n"]}, cache=False)
+
+
+@app.delete("/v1/admin/owned-servers/{game}/{server_id}", tags=["owner"])
+def release_server(game: str, server_id: int, key: Key = Depends(require_owner)):
+    """Take a server away from its owner (disputes)."""
+    with _pool("dayz").connection() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM owners.servers WHERE game = %s AND server_id = %s", (_game(game), server_id))
+        if cur.rowcount != 1:
+            raise HTTPException(404, "Nobody owns this server")
+    return {"released": True}
 
 
 @app.get("/v1/{game}/admin/wipes", tags=["owner"])

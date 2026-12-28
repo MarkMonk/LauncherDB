@@ -14,7 +14,7 @@ import httpx
 from . import (a2s, analysis, asa, busy, changes, config, conn_times, current, dayz_rules,
                dayz_tags, db, dzsa, farms, flat_counts, hosting, hosts, hosts_month, ip_farms, left_out,
                list_guard, maps, mod_report, mod_usage, mod_versions, mod_weekly, moves,
-               name_counts, names, networks, playerlist, pz, rdap, restarts, rust_details, rust_tags, scum,
+               name_counts, names, networks, owners, playerlist, pz, rdap, restarts, rust_details, rust_tags, scum,
                scum_master, sdtd, sdtd_list, status, steam, suspect_counts, totals, updates, uptime,
                wipe_next, wipes)
 
@@ -256,6 +256,7 @@ def after_check(conn, checked_at: dt.datetime) -> None:
         moves.run(conn, checked_at)
     hosts.run_and_log(conn, checked_at)   # turnover per hosting company, once a day
     hosts_month.run_and_log(conn, checked_at)   # and the month so far
+    owners.tidy(conn, checked_at)   # servers whose owner has to prove them again
     status.note_backups(conn)
     updates.run_and_log(conn, checked_at)   # who has moved to a new game version
     wipes.run_and_log(conn, checked_at)   # players before and after each wipe
@@ -426,6 +427,7 @@ async def full_scan() -> None:
             if config.IS_RUST:
                 rust_details.store(conn, results, now)
             changes.record(conn, results, now)
+            owners.seen(conn, [(r.server_id, r.info.name) for r in results if r.info])
             await uptime.after_regular(conn, results, now)
             _save_farms(conn, farm_map, samples, now)
             await _hosting(conn, client, results, farm_map)
@@ -511,6 +513,7 @@ async def light_check() -> None:
             if config.IS_RUST:
                 rust_details.store(conn, results, now)
             changes.record(conn, results, now)
+            owners.seen(conn, [(r.server_id, r.info.name) for r in results if r.info])
             await uptime.after_regular(conn, results, now)
             if rules:
                 await _refresh_busy_mods(conn, client)

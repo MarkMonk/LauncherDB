@@ -5,13 +5,14 @@ estimate comes from (servers.next_wipe_from), and whether players see it (SHOWN)
 
   history      shown. Its own rhythm: regular wipes that came the same time apart (weekly, every two weeks,
                twice a week, or any steady 2 to 10 days)
-  forced_wipe  shown. It has a rhythm, but the monthly forced wipe comes first: Facepunch's update makes every
+  forced_wipe  not shown. It has a rhythm, but the monthly forced wipe comes first: Facepunch's update makes every
                server wipe, on the first Thursday of the month at 19:00 UK time
   schedule     not shown. Too few wipes seen, but its tag says weekly or biweekly: the last wipe plus that
   latest       not shown. Nothing to go by: the forced wipe, which is only the latest it can be
 
 On 28 Dec 2026 the first backtest had 91% of `history` within a day (83% within 2 hours), against 42% of
-`schedule`; and 68% of servers with nothing to go by had wiped before the forced date. They stay in the
+`schedule`; and 68% of servers with nothing to go by had wiped before the forced date. `forced_wipe` had only
+3 to check, and all 3 had wiped earlier. They stay in the
 backtest, so they can be shown once they are good enough.
 
 No estimate (NULL) for a server that didn't wipe at the last forced wipe, or whose estimate has passed.
@@ -31,7 +32,7 @@ from . import db
 log = logging.getLogger(__name__)
 
 VERSION = "2"
-SHOWN = ("history", "forced_wipe")
+SHOWN = ("history",)
 DAY, HOUR = dt.timedelta(days=1), dt.timedelta(hours=1)
 SLACK = 12 * HOUR                     # how far a regular wipe may stray from its rhythm
 FORCED_FROM, FORCED_TO = 6 * HOUR, 30 * HOUR      # around the update: these wipes say nothing about the rhythm

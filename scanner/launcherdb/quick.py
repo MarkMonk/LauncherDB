@@ -27,7 +27,7 @@ import datetime as dt
 import logging
 import time
 
-from . import config, db, gamehub, scan, steam, uptime
+from . import config, db, gamehub, owners, scan, steam, uptime
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +95,7 @@ async def check(conn, now: dt.datetime | None = None, busy: bool = False) -> dic
         cur.execute("SELECT count(*), pg_total_relation_size('quick_checks') / 1048576 FROM quick_checks")
         stored, mb = cur.fetchone()
     conn.commit()
+    owners.seen(conn, [(sid, res.info.name) for sid, res, *_ in items if res.info])
     uptime.after_quick(conn, [(sid, res, own) for sid, res, _st, own, _v in items], now, "busy" if busy else "quick")
     rep = {"kind": "busy" if busy else "quick", "asked": len(items), "answered": len(out), "with_players": sum(1 for _s, n, *_ in out if n > 0),
            "players": sum(n for _s, n, *_ in out), "seconds": round(time.monotonic() - t0),

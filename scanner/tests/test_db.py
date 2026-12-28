@@ -3123,7 +3123,8 @@ def test_next_wipe_run_and_backtest(conn):
          "discord_status": None, "queue": 0, "next_wipe_at": mon[1] + dt.timedelta(days=7), "next_wipe_from": "history"}
     x = gamehub.rust_out(r, now)["rust"]
     assert (x["nextWipe"], x["nextWipeFrom"]) == (int((mon[1] + dt.timedelta(days=7)).timestamp() * 1000), "history")
-    assert gamehub.rust_out(r | {"next_wipe_from": "schedule"}, now)["rust"]["nextWipe"] is None       # not good enough to show
+    for hidden in ("schedule", "forced_wipe"):                                             # not good enough to show
+        assert gamehub.rust_out(r | {"next_wipe_from": hidden}, now)["rust"]["nextWipe"] is None
     x = gamehub.rust_out(r, now + dt.timedelta(hours=3))["rust"]
     assert x["nextWipe"] is None and x["nextWipeFrom"] is None                             # passed
 
