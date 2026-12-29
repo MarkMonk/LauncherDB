@@ -3229,7 +3229,7 @@ def test_new_map_launch(conn, caplog):
             return sid
 
         old = lambda d: d < launch      # noqa: E731
-        server(1, "Karma Test", lambda d: "Krasna", [1, 2], players=lambda d: 0 if old(d) else 30)
+        server(1, "Karma Test", lambda d: "Krasna", [1, 2], players=lambda d: 30 if d >= launch else 20 if d == launch - day else 0)     # busy the evening before
         server(2, "Karma Krasna 2", lambda d: "Krasna", [1, 2], players=lambda d: 45, seen=launch)
         server(3, "Karma Krasna 3", lambda d: "Livonia" if old(d) else "Krasna", [1, 2], players=lambda d: 20 if old(d) else 15)
         server(4, "Zebra Krasna", lambda d: "Chernarus" if old(d) else "Krasna", [1, 2], players=lambda d: 10)
@@ -3238,6 +3238,10 @@ def test_new_map_launch(conn, caplog):
         server(7, "Fake Krasna", lambda d: "Krasna", [1, 2], trust=10, players=lambda d: 60)               # not trusted: not counted
         for n in (8, 9, 10):        # an old map somebody brings back, first seen in our history on the 12th
             server(n, f"Retro{n} land", lambda d: "Oldland", [1, 3], players=lambda d: 20, seen=dt.date(2026, 12, 12))
+        for n in (13, 14, 15):      # three servers nobody can tell the map mod of
+            server(n, f"Metro{n} club", lambda d: "Mystery", [1], players=lambda d: 10, seen=dt.date(2026, 12, 13))
+        for n in range(20, 65):     # "zebra" is a common word: not one community
+            server(n, f"Zebra {n}", lambda d: "Chernarus", [1], players=lambda d: 0)
         server(11, "Quiet tester", lambda d: "Secret Isle", [1, 4], players=lambda d: 1, seen=dt.date(2026, 12, 15))
         server(12, "Late one", lambda d: "Livonia", [1], players=lambda d: 50, checks=6)    # on the list half the day
         for h, n in ((10, 80), (18, 130)):
@@ -3253,24 +3257,23 @@ def test_new_map_launch(conn, caplog):
 
     assert (rep["history_from"], rep["until"]) == ("2026-12-01", "2026-12-19")
     k, = rep["launched"]
-    assert (k["map"], k["kind"], k["launch"], k["first_seen"], k["first_seen_is_history_start"]) == (
-        "Krasna", "new", "2026-12-10", "2026-12-01", True)
+    assert (k["map"], k["launch"], k["first_seen"], k["first_seen_is_history_start"]) == ("Krasna", "2026-12-10", "2026-12-01", True)
     assert k["mod"] == {"id": "2", "name": "Krasna", "published": "2026-11-01"}
     assert k["days"][0] == [0, "2026-12-10", 4, 4, 100.0, 130, 42, 2] and k["days"][-1][0] == 9 and len(k["days"]) == 10
-    assert k["now"] == {"servers": 4, "with_players": 4, "players": 100.0, "rank": 1, "share_pct": 37.59}
+    assert k["now"] == {"servers": 4, "with_players": 4, "players": 100.0, "rank": 1, "share_pct": 33.78}
     assert k["servers_from"] == {"new_servers": 1, "switched": 2, "from_maps": [["Chernarus", 1], ["Livonia", 1]], "not_known": 1}
     assert [s[1] for s in k["top_servers"]] == ["Karma Krasna 2", "Karma Test", "Karma Krasna 3", "Zebra Krasna"]
     assert k["mods"] == [["1", "CF", 4]] and k["mod_lists"] == 4       # the map's own mod isn't repeated
     assert k["compared"] == {"before": ["2026-12-03", "2026-12-09"], "after": ["2026-12-10", "2026-12-16"]}
     lost = {r[0]: r[1:3] for r in k["other_maps"]["lost"]}
-    assert [r[0] for r in k["other_maps"]["gained"]] == ["Oldland"]     # not the map somebody is still testing
+    assert [r[0] for r in k["other_maps"]["gained"]] == ["Oldland"]     # not the map somebody is still testing, nor one under 20 players
     assert lost["Chernarus"] == [110.0, 80.0] and lost["Livonia"] == [45.0, 25.0]
     s = k["siblings"]       # "karma": the Chernarus server; the switched one ran the map itself. "zebra" has no other server
-    assert (s["communities"], s["servers"], s["before"]["players"], s["after"]["players"]) == (2, 1, 40.0, 20.0)
+    assert (s["communities"], s["servers"], s["before"]["players"], s["after"]["players"]) == (1, 1, 40.0, 20.0)
 
-    assert [(r["map"], r["kind"], r["launch"], r["servers"], r["players"]) for r in rep["returning"]] == [
-        ("Oldland", "returning", "2026-12-12", 3, 60.0)]
+    assert [(r["map"], r["launch"], r["servers"], r["players"]) for r in rep["returning"]] == [("Oldland", "2026-12-12", 3, 60.0)]
+    assert [(r["map"], r["launch"], r["mod"]) for r in rep["unclear"]] == [("Mystery", "2026-12-13", None)]
     assert [(r["map"], r["first_seen"], r["servers"]) for r in rep["spotted"]] == [("Secret Isle", "2026-12-15", 1)]
     pub = new_maps.public(rep)
     assert [m["map"] for m in pub["maps"]] == ["Krasna"] and "siblings" not in _json.dumps(pub) and "Secret" not in _json.dumps(pub)
-    assert new_maps.report(conn, first) == {"launched": [], "returning": [], "spotted": []}
+    assert new_maps.report(conn, first) == {"launched": [], "returning": [], "unclear": [], "spotted": []}

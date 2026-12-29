@@ -4,18 +4,23 @@ Everything is worked out from what we keep anyway (server_snapshots, check_total
 a day, over the last WINDOW days. Servers count as in the launcher feed: visible, not a duplicate, trust 50+.
 Players are averages over all checks of a day, so a map's figure is how many people play it at a typical moment.
 
-  launch      the first day a map averages LAUNCH players. Test servers often run for weeks before, so the
-              first server isn't the launch. Maps that were already that busy when our history starts are left out.
+  launch      when a map first averages LAUNCH players: the first day from then on with at least a quarter of its
+              best day in the following two weeks, as the evening before a launch can be busy too. Test servers
+              often run for weeks before, so the first server isn't the launch. Maps that were already that busy
+              when our history starts are left out.
   map mod     the Workshop mod the map comes with: on most of its servers, and named like the map or hardly
               used anywhere else. Its publishing date tells a new map from an old one that came back.
-  kind        new (mod published at most NEW_MOD days before the launch), returning (older), unknown (no mod found)
+  launched    only maps whose mod was published at most NEW_MOD days before. Older: returning. No mod found:
+              unclear, often one community's own map that has been around for long. Both owner only.
   spotted     new maps that haven't launched yet. May be somebody's private test, so owner only.
   days        COLUMNS, from the launch on. full_pct: players against the slots of servers that had players.
               peak: the busiest check. The last day is yesterday.
   servers_from   servers that ran another map before, by that map, and servers we first saw at most
               FRESH days before they ran this one
-  siblings    the other servers of the communities that run the map: players and share of all DayZ players in
-              the week before the launch and the week from it. Owner only.
+  siblings    the other servers of the communities behind the map (each with SIB_SHARE of its players in the first
+              week): players and share of all DayZ players in the week before the launch and the week from it. A
+              community known only by a word in its names counts up to SIB_MOST servers: more is a common word.
+              Owner only.
   other_maps  the same for the maps whose share moved most, of those with LAUNCH players before or after
 Shares, not player numbers, say whether others lost: holidays move everybody. What happened after a launch
 isn't proof that the launch caused it.
@@ -35,15 +40,17 @@ from . import db
 
 log = logging.getLogger(__name__)
 
-VERSION = "1"           # raise when the rules change: the report is worked out again
+VERSION = "2"           # raise when the rules change: the report is worked out again
 WINDOW = 120
 FOLLOW = 90             # days a launch stays in the report
-LAUNCH = 10             # average players
+LAUNCH = 20             # average players; about 40 of 620 maps have that many
+BEST_DAYS, BEST_PART = 14, 0.25
 SETTLE = 2              # first days of our history, which can't tell what is new
 NEW_MOD = 180
 FRESH = 3
 WEEK, MIN_DAYS = 7, 2   # days before and after the launch that are compared; fewer than MIN_DAYS: no comparison
-TOP_MODS, TOP_SERVERS, TOP_MAPS = 20, 5, 5
+SIB_SHARE, SIB_MOST = 0.05, 40
+TOP_MODS, TOP_SERVERS, TOP_MAPS, TOP_SPOTTED = 20, 5, 5, 30
 MOD_SHARE, MOD_OWN = 0.7, 0.5
 COLUMNS = ("day", "date", "servers", "with_players", "players", "peak", "full_pct", "queue_peak")
 PRIVATE = ("siblings",)
@@ -73,9 +80,10 @@ def _period(series: dict[dt.date, float], total: dict[dt.date, float], days: lis
 
 
 def _origins(cur, name: str, since: dt.date) -> dict:
+    """Where the map's servers come from: those that had a day with at least one player on average."""
     cur.execute(f"""
         WITH mine AS (SELECT n.server_id, min(n.date) AS day FROM server_snapshots n JOIN servers s ON s.id = n.server_id
-                      WHERE n.map_name = %(m)s AND n.date >= %(since)s AND n.players_sum > 0 AND {_VISIBLE} GROUP BY 1)
+                      WHERE n.map_name = %(m)s AND n.date >= %(since)s AND n.players_sum >= n.checks AND {_VISIBLE} GROUP BY 1)
         SELECT before.map_name, s.first_seen::date >= mine.day - %(fresh)s, count(*)
         FROM mine JOIN servers s ON s.id = mine.server_id
         LEFT JOIN LATERAL (SELECT n.map_name FROM server_snapshots n
@@ -95,17 +103,21 @@ def _origins(cur, name: str, since: dt.date) -> dict:
 
 
 def _siblings(cur, name: str, launch: dt.date, before: list[dt.date], after: list[dt.date], checks, total) -> dict | None:
-    """Other servers of the communities (same website, Discord or distinctive word) that ran the map in its first week."""
+    """Other servers of the communities (same Discord or distinctive word in the name) behind the map."""
     from .wipes import owner
     cur.execute(f"""SELECT s.id, s.current_name, s.discord,
                            EXISTS (SELECT 1 FROM server_snapshots n WHERE n.server_id = s.id AND n.map_name = %(m)s
                                    AND n.date <= %(end)s),
-                           EXISTS (SELECT 1 FROM server_snapshots n WHERE n.server_id = s.id AND n.map_name = %(m)s
-                                   AND n.date BETWEEN %(start)s AND %(end)s AND n.players_sum > 0)
+                           (SELECT coalesce(sum(n.players_sum), 0)::float FROM server_snapshots n
+                            WHERE n.server_id = s.id AND n.map_name = %(m)s AND n.date BETWEEN %(start)s AND %(end)s)
                     FROM servers s WHERE s.last_seen >= %(from)s AND {_VISIBLE}""",
                 {"m": name, "start": launch, "end": after[-1], "from": before[0]})
-    rows = [(sid, owner(sid, n, discord, None), ever, ran) for sid, n, discord, ever, ran in cur.fetchall()]
-    who = {o for _, o, _, ran in rows if ran and not o.startswith("id:")}
+    rows = [(sid, owner(sid, n, discord, None), ever, played) for sid, n, discord, ever, played in cur.fetchall()]
+    size, on_map = Counter(o for _, o, _, _ in rows), Counter()
+    for _, o, _, played in rows:
+        on_map[o] += played
+    who = {o for o, n in on_map.items() if n and n >= SIB_SHARE * sum(on_map.values()) and not o.startswith("id:")
+           and not (o.startswith("name:") and size[o] > SIB_MOST)}
     others = [sid for sid, o, ever, _ in rows if o in who and not ever]
     if not others:
         return {"communities": len(who), "servers": 0}
@@ -136,14 +148,14 @@ def _mods(cur, day: dt.date, maps: list[str]) -> tuple[dict, dict, dict]:
 
 def report(conn, today: dt.date) -> dict:
     with conn.cursor() as cur:
-        cur.execute(f"""SELECT n.date, coalesce(n.map_name, ''), count(*) FILTER (WHERE n.answered_checks > 0),
+        cur.execute(f"""SELECT n.date, coalesce(n.map_name, ''), count(*) FILTER (WHERE n.answered_checks > 0 OR n.players_sum > 0),
                                count(*) FILTER (WHERE n.players_sum > 0), sum(n.players_sum)::float,
                                coalesce(sum(n.max_players) FILTER (WHERE n.players_sum > 0), 0), max(n.queue_peak), max(n.checks)
                         FROM server_snapshots n JOIN servers s ON s.id = n.server_id
                         WHERE n.date >= %s AND n.date < %s AND {_VISIBLE} GROUP BY 1, 2""", (today - WINDOW * _DAY, today))
         rows = cur.fetchall()
         if not rows:
-            return {"launched": [], "returning": [], "spotted": []}
+            return {"launched": [], "returning": [], "unclear": [], "spotted": []}
         checks: dict[dt.date, int] = defaultdict(int)      # checks a day had: a server is missing from some
         for day, *_, n in rows:
             checks[day] = max(checks[day], n)
@@ -159,11 +171,13 @@ def report(conn, today: dt.date) -> dict:
 
         launched, quiet = {}, []
         for name, days in maps.items():
-            launch = next((d for d in sorted(days) if days[d][2] >= LAUNCH), None)
-            seen = min((d for d in days if days[d][0]), default=None)
-            if launch and launch >= ready and (last_day - launch).days < FOLLOW:
-                launched[name] = launch
-            elif launch is None and seen and seen >= ready and days.get(last_day, (0,))[0]:
+            busy = next((d for d in sorted(days) if days[d][2] >= LAUNCH), None)
+            if busy and busy >= ready:
+                best = max(v[2] for d, v in days.items() if 0 <= (d - busy).days < BEST_DAYS)
+                launch = next(d for d in sorted(days) if d >= busy and days[d][2] >= BEST_PART * best)
+                if (last_day - launch).days < FOLLOW:
+                    launched[name] = launch
+            elif busy is None and days.get(last_day, (0,))[0]:
                 quiet.append(name)
         lists, anywhere, details = _mods(cur, last_day, [*launched, *quiet])
 
@@ -177,17 +191,17 @@ def report(conn, today: dt.date) -> dict:
             return mod, {"id": str(mod), "name": title, "published": made.isoformat() if made else None}, made
 
         rank = sorted(maps, key=lambda m: -maps[m].get(last_day, (0, 0, 0))[2])
-        out: dict = {"launched": [], "returning": [], "spotted": []}
+        out: dict = {"launched": [], "returning": [], "unclear": [], "spotted": []}
         for name, launch in sorted(launched.items(), key=lambda x: (x[1], x[0]), reverse=True):
             days = maps[name]
             mod, mod_out, made = own_mod(name)
-            kind = "unknown" if made is None else "new" if (launch - made).days <= NEW_MOD else "returning"
+            group = "unclear" if made is None else "launched" if (launch - made).days <= NEW_MOD else "returning"
             seen = min(d for d in days if days[d][0] or days[d][2])
-            head = {"map": name, "kind": kind, "launch": launch.isoformat(), "first_seen": seen.isoformat(),
+            head = {"map": name, "launch": launch.isoformat(), "first_seen": seen.isoformat(),
                     "first_seen_is_history_start": seen == first_day, "mod": mod_out}
             now = days.get(last_day, (0, 0, 0.0, 0, None))
-            if kind == "returning":
-                out["returning"].append({**head, "servers": now[0], "players": round(now[2], 1)})
+            if group != "launched":
+                out[group].append({**head, "servers": now[0], "players": round(now[2], 1)})
                 continue
             cur.execute("""SELECT d, max(p) FROM (SELECT (checked_at AT TIME ZONE 'UTC')::date AS d, checked_at, sum(players) AS p
                                                   FROM check_totals WHERE dim = 'map' AND value = %s AND checked_at >= %s
@@ -239,7 +253,7 @@ def report(conn, today: dt.date) -> dict:
                 days = maps[name]
                 out["spotted"].append({"map": name, "first_seen": min(d for d in days if days[d][0]).isoformat(), "mod": mod_out,
                                        "servers": days[last_day][0], "players": round(days[last_day][2], 1)})
-        out["spotted"].sort(key=lambda r: (-r["players"], r["map"]))
+        out["spotted"] = sorted((r for r in out["spotted"] if r["players"]), key=lambda r: (-r["players"], r["map"]))[:TOP_SPOTTED]
         return {"history_from": first_day.isoformat(), "until": last_day.isoformat(), "maps": len(maps), "columns": list(COLUMNS), **out}
 
 

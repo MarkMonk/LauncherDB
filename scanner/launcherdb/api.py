@@ -770,7 +770,7 @@ def _public_json(request: Request, body: bytes, seconds: int = 600) -> Response:
 
 @app.get("/v1/stats/new-maps", tags=["general"], summary="New DayZ maps and how they do after their launch (public, for websites)")
 def public_new_maps(request: Request):
-    """No key needed. Each map that launched in the last 90 days: servers, average and peak players and how full
+    """No key needed. Each new map that launched in the last 90 days: servers, average and peak players and how full
     they are for every day since, the servers it came from, mods they run, and which other maps gained or lost
     share. Worked out once a day up to yesterday (new_maps.py explains the figures)."""
     rep = _one("dayz", "SELECT value FROM meta WHERE key = 'new_maps'")

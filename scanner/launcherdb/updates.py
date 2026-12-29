@@ -39,12 +39,12 @@ from . import config, db
 
 log = logging.getLogger(__name__)
 
-VERSION = "3"            # raise when the rules change: the report is worked out again
+VERSION = "4"            # raise when the rules change: the report is worked out again
 REACH = 0.10
 FIRST_SHARE, FIRST_MIN = 0.05, 5
 STEPS = (0, 1, 2, 3, 7)
 HOST_MIN = 20
-MOD_MIN, MOD_DAYS, MOD_TOP, MOD_WEEKS = 20, 14, 10, 4
+MOD_MIN, MOD_DAYS, MOD_TOP, MOD_WEEKS, MOD_READY = 20, 14, 10, 4, 3
 PROGRESS_DAYS, PROGRESS_GAP = 7, 2      # the newest update, one point every two hours
 PRIVATE = ("hosts_day1",)               # not for the public: which hosting company is slow
 _NUMS = re.compile(r"^\d+(?:\.\d+)*$")
@@ -294,7 +294,7 @@ def report(conn, today: dt.date) -> dict:
                 for name, step in rep["steps"].items():
                     step["silent_usual"] = _pct(_silent(cur, before + dt.timedelta(days=int(name[3:]))), usual)
             rep["players"] = _players(cur, start, today, first_day)
-            if config.IS_DAYZ:
+            if config.IS_DAYZ and start - dt.timedelta(days=MOD_READY) >= first_day:    # by then most mod lists were read
                 rep["mods"] = _mods(cur, start, today)
         cur.execute("DROP TABLE IF EXISTS update_cohort")
     return {"history_from": first_day.isoformat(), "host_columns": ["host", "servers", "new_pct", "silent_pct"],
