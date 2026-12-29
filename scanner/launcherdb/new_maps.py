@@ -19,8 +19,8 @@ Players are averages over all checks of a day, so a map's figure is how many peo
               FRESH days before they ran this one
   siblings    the other servers of the communities behind the map (each with SIB_SHARE of its players in the first
               week): players and share of all DayZ players in the week before the launch and the week from it. A
-              community known only by a word in its names counts up to SIB_MOST servers: more is a common word.
-              Owner only.
+              community known only by a word in its names counts up to SIB_MOST servers: more is a common word,
+              unless half the map's players are on its servers (then up to SIB_BIG). Owner only.
   other_maps  the same for the maps whose share moved most, of those with LAUNCH players before or after
 Shares, not player numbers, say whether others lost: holidays move everybody. What happened after a launch
 isn't proof that the launch caused it.
@@ -40,7 +40,7 @@ from . import db
 
 log = logging.getLogger(__name__)
 
-VERSION = "2"           # raise when the rules change: the report is worked out again
+VERSION = "3"           # raise when the rules change: the report is worked out again
 WINDOW = 120
 FOLLOW = 90             # days a launch stays in the report
 LAUNCH = 20             # average players; about 40 of 620 maps have that many
@@ -49,7 +49,7 @@ SETTLE = 2              # first days of our history, which can't tell what is ne
 NEW_MOD = 180
 FRESH = 3
 WEEK, MIN_DAYS = 7, 2   # days before and after the launch that are compared; fewer than MIN_DAYS: no comparison
-SIB_SHARE, SIB_MOST = 0.05, 40
+SIB_SHARE, SIB_MOST, SIB_HALF, SIB_BIG = 0.05, 40, 0.5, 400
 TOP_MODS, TOP_SERVERS, TOP_MAPS, TOP_SPOTTED = 20, 5, 5, 30
 MOD_SHARE, MOD_OWN = 0.7, 0.5
 COLUMNS = ("day", "date", "servers", "with_players", "players", "peak", "full_pct", "queue_peak")
@@ -116,16 +116,18 @@ def _siblings(cur, name: str, launch: dt.date, before: list[dt.date], after: lis
     size, on_map = Counter(o for _, o, _, _ in rows), Counter()
     for _, o, _, played in rows:
         on_map[o] += played
-    who = {o for o, n in on_map.items() if n and n >= SIB_SHARE * sum(on_map.values()) and not o.startswith("id:")
-           and not (o.startswith("name:") and size[o] > SIB_MOST)}
+    everybody = sum(on_map.values())
+    big = [(o, n) for o, n in on_map.most_common() if n and n >= SIB_SHARE * everybody and not o.startswith("id:")]
+    who = {o for o, n in big if not (o.startswith("name:") and size[o] > (SIB_BIG if n >= SIB_HALF * everybody else SIB_MOST))}
+    names = {"names": [[o, size[o], o in who] for o, _ in big]}     # community, its servers, counted or not
     others = [sid for sid, o, ever, _ in rows if o in who and not ever]
     if not others:
-        return {"communities": len(who), "servers": 0}
+        return {"communities": len(who), "servers": 0, **names}
     cur.execute("""SELECT date, sum(players_sum) FROM server_snapshots
                    WHERE server_id = ANY(%s) AND date BETWEEN %s AND %s GROUP BY 1""", (others, before[0], after[-1]))
     series = {d: float(n) / checks[d] for d, n in cur.fetchall() if checks.get(d)}
     return {"communities": len(who), "servers": len(others), "before": _period(series, total, before),
-            "after": _period(series, total, after)}
+            "after": _period(series, total, after), **names}
 
 
 def _mods(cur, day: dt.date, maps: list[str]) -> tuple[dict, dict, dict]:

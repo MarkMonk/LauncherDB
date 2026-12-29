@@ -3242,6 +3242,8 @@ def test_new_map_launch(conn, caplog):
             server(n, f"Metro{n} club", lambda d: "Mystery", [1], players=lambda d: 10, seen=dt.date(2026, 12, 13))
         for n in range(20, 65):     # "zebra" is a common word: not one community
             server(n, f"Zebra {n}", lambda d: "Chernarus", [1], players=lambda d: 0)
+        for n in range(70, 115):    # as many for "karma", but most of the map's players are theirs
+            server(n, f"Karma {n}", lambda d: "Chernarus", [1], players=lambda d: 0)
         server(11, "Quiet tester", lambda d: "Secret Isle", [1, 4], players=lambda d: 1, seen=dt.date(2026, 12, 15))
         server(12, "Late one", lambda d: "Livonia", [1], players=lambda d: 50, checks=6)    # on the list half the day
         for h, n in ((10, 80), (18, 130)):
@@ -3268,8 +3270,9 @@ def test_new_map_launch(conn, caplog):
     lost = {r[0]: r[1:3] for r in k["other_maps"]["lost"]}
     assert [r[0] for r in k["other_maps"]["gained"]] == ["Oldland"]     # not the map somebody is still testing, nor one under 20 players
     assert lost["Chernarus"] == [110.0, 80.0] and lost["Livonia"] == [45.0, 25.0]
-    s = k["siblings"]       # "karma": the Chernarus server; the switched one ran the map itself. "zebra" has no other server
-    assert (s["communities"], s["servers"], s["before"]["players"], s["after"]["players"]) == (1, 1, 40.0, 20.0)
+    s = k["siblings"]       # "karma": the Chernarus servers; the switched one ran the map itself. "zebra" has no other server
+    assert (s["communities"], s["servers"], s["before"]["players"], s["after"]["players"]) == (1, 46, 40.0, 20.0)
+    assert s["names"][0][0] == "name:karma" and s["names"][0][2] and ["name:zebra", 46, False] in s["names"]
 
     assert [(r["map"], r["launch"], r["servers"], r["players"]) for r in rep["returning"]] == [("Oldland", "2026-12-12", 3, 60.0)]
     assert [(r["map"], r["launch"], r["mod"]) for r in rep["unclear"]] == [("Mystery", "2026-12-13", None)]
