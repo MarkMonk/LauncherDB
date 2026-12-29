@@ -285,6 +285,25 @@ def test_public_stats_match_the_feed(client):
     assert client.get("/v1/stats", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
 
 
+def test_public_new_maps(client):
+    import json
+
+    from launcherdb import config, db
+    r = client.get("/v1/stats/new-maps")            # no key needed, and no report yet
+    assert r.status_code == 200 and r.json()["maps"] == []
+    c = db.connect()
+    db.meta_set(c, "new_maps", json.dumps({"computed": "2026-12-29", "columns": ["day"], "history_from": "2026-12-08", "until": "2026-12-28",
+                                           "launched": [{"map": "Krasna", "siblings": {"servers": 3}}],
+                                           "spotted": [{"map": "Secret Isle"}], "returning": []}))
+    c.close()
+    r = client.get("/v1/stats/new-maps")
+    assert r.json()["maps"] == [{"map": "Krasna"}] and "Secret" not in r.text and "public" in r.headers["cache-control"]
+    assert client.get("/v1/stats/new-maps", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+    assert client.get("/v1/dayz/admin/new-maps").status_code == 401
+    assert client.get("/v1/dayz/admin/new-maps", headers=H()).json()["report"]["spotted"] == [{"map": "Secret Isle"}]
+    assert config.DB_SCHEMA == "public"
+
+
 def test_scum_launcher_feed(client):
     import json
 

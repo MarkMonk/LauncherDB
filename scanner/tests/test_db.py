@@ -3168,3 +3168,90 @@ def test_hosting_month(conn, tmp_path):
     (tmp_path / "last-backup.txt").write_text("2026-12-28T03:30Z ok launcherdb-x.sql.gz 116 MB\n")
     (tmp_path / "offsite-last.txt").write_text("2026-12-28T03:31Z FAILED launcherdb-x.sql.gz: token ok expired\n")
     assert status.backup_state(str(tmp_path)) == {"at": "2026-12-28T03:30Z", "ok": True, "offsite_ok": False}
+
+
+def test_a_maps_own_mod():
+    from launcherdb.new_maps import map_mod
+    titles = {1: "CF", 2: "Krasna Map", 3: "Trader", 4: "Assets"}
+    assert map_mod("Krasna", 10, {1: 10, 2: 9, 3: 8}, {1: 900, 2: 9, 3: 8}, titles) == 2          # by name
+    assert map_mod("Hidden Isle", 10, {1: 10, 4: 9, 3: 5}, {1: 900, 4: 10, 3: 5}, titles) == 4   # hardly used elsewhere
+    assert map_mod("Hidden Isle", 1, {1: 1, 4: 1}, {1: 900, 4: 1}, titles) is None               # one server: could be anything
+    assert map_mod("Chernarus", 10, {1: 9}, {1: 900}, titles) is None
+    assert map_mod("K", 0, {}, {}, titles) is None
+
+
+def test_new_map_launch(conn, caplog):
+    """History from 1 Dec. Krasna: a test server from the start, launch on 10 Dec with 4 servers."""
+    import json as _json
+    import logging
+
+    from launcherdb import new_maps
+    from launcherdb.db import _store_list
+    first, launch, today = dt.date(2026, 12, 1), dt.date(2026, 12, 10), dt.date(2026, 12, 20)
+    day = dt.timedelta(days=1)
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO mods (workshop_id, title, created_at) VALUES (1, 'CF', '2020-01-01'),
+                       (2, 'Krasna', '2026-11-01'), (3, 'Oldland Terrain', '2022-01-01'), (4, 'Secret Isle', '2026-12-01')""")
+
+        def server(n, name, maps, mods, trust=90, players=None, seen=first, checks=12):
+            """maps(day) -> map name or None (not running); players(day) -> average"""
+            cur.execute("""INSERT INTO servers (game, ip, query_port, first_seen, last_seen, trust_score, current_name)
+                           VALUES ('dayz', '10.97.0.1', %s, %s, %s, %s, %s) RETURNING id""", (n, seen, today, trust, name))
+            sid = cur.fetchone()[0]
+            for i in range((today - first).days + 1):
+                d = first + i * day
+                if d < seen or not (m := maps(d)):
+                    continue
+                cur.execute("""INSERT INTO server_snapshots (server_id, date, map_name, max_players, players_peak, players_sum,
+                                                             checks, answered_checks, queue_peak)
+                               VALUES (%s, %s, %s, 60, %s, %s, %s, %s, 2)""",
+                            (sid, d, m, players(d), players(d) * checks, checks, checks))
+            _store_list(cur, sid, today - day, mods, None, "a2s")
+            return sid
+
+        old = lambda d: d < launch      # noqa: E731
+        server(1, "Karma Test", lambda d: "Krasna", [1, 2], players=lambda d: 0 if old(d) else 30)
+        server(2, "Karma Krasna 2", lambda d: "Krasna", [1, 2], players=lambda d: 45, seen=launch)
+        server(3, "Karma Krasna 3", lambda d: "Livonia" if old(d) else "Krasna", [1, 2], players=lambda d: 20 if old(d) else 15)
+        server(4, "Zebra Krasna", lambda d: "Chernarus" if old(d) else "Krasna", [1, 2], players=lambda d: 10)
+        server(5, "Karma Cherno", lambda d: "Chernarus", [1], players=lambda d: 40 if old(d) else 20)       # the sibling that lost
+        server(6, "Somebody Else", lambda d: "Chernarus", [1], players=lambda d: 60)
+        server(7, "Fake Krasna", lambda d: "Krasna", [1, 2], trust=10, players=lambda d: 60)               # not trusted: not counted
+        for n in (8, 9, 10):        # an old map somebody brings back, first seen in our history on the 12th
+            server(n, f"Retro{n} land", lambda d: "Oldland", [1, 3], players=lambda d: 20, seen=dt.date(2026, 12, 12))
+        server(11, "Quiet tester", lambda d: "Secret Isle", [1, 4], players=lambda d: 1, seen=dt.date(2026, 12, 15))
+        server(12, "Late one", lambda d: "Livonia", [1], players=lambda d: 50, checks=6)    # on the list half the day
+        for h, n in ((10, 80), (18, 130)):
+            cur.execute("INSERT INTO check_totals VALUES (%s, 'community', 'map', 'Krasna', 4, 4, 4, %s, 0, 0, 0, 0)",
+                        (dt.datetime(2026, 12, 10, h, tzinfo=dt.timezone.utc), n))
+    conn.commit()
+    now = dt.datetime.combine(today, dt.time(3), dt.timezone.utc)
+    with caplog.at_level(logging.INFO):
+        rep = new_maps.run_and_log(conn, now)
+        new_maps.run_and_log(conn, now + dt.timedelta(hours=2))     # same day: logged again, not redone
+    lines = [r.getMessage() for r in caplog.records if "LAUNCHERDB_MAPS" in r.getMessage()]
+    assert len(lines) == 2 and lines[0] == lines[1] and _json.loads(lines[0].split("MAPS ")[1]) == rep
+
+    assert (rep["history_from"], rep["until"]) == ("2026-12-01", "2026-12-19")
+    k, = rep["launched"]
+    assert (k["map"], k["kind"], k["launch"], k["first_seen"], k["first_seen_is_history_start"]) == (
+        "Krasna", "new", "2026-12-10", "2026-12-01", True)
+    assert k["mod"] == {"id": "2", "name": "Krasna", "published": "2026-11-01"}
+    assert k["days"][0] == [0, "2026-12-10", 4, 4, 100.0, 130, 42, 2] and k["days"][-1][0] == 9 and len(k["days"]) == 10
+    assert k["now"] == {"servers": 4, "with_players": 4, "players": 100.0, "rank": 1, "share_pct": 37.59}
+    assert k["servers_from"] == {"new_servers": 1, "switched": 2, "from_maps": [["Chernarus", 1], ["Livonia", 1]], "not_known": 1}
+    assert [s[1] for s in k["top_servers"]] == ["Karma Krasna 2", "Karma Test", "Karma Krasna 3", "Zebra Krasna"]
+    assert k["mods"] == [["1", "CF", 4]] and k["mod_lists"] == 4       # the map's own mod isn't repeated
+    assert k["compared"] == {"before": ["2026-12-03", "2026-12-09"], "after": ["2026-12-10", "2026-12-16"]}
+    lost = {r[0]: r[1:3] for r in k["other_maps"]["lost"]}
+    assert [r[0] for r in k["other_maps"]["gained"]] == ["Oldland"]     # not the map somebody is still testing
+    assert lost["Chernarus"] == [110.0, 80.0] and lost["Livonia"] == [45.0, 25.0]
+    s = k["siblings"]       # "karma": the Chernarus server; the switched one ran the map itself. "zebra" has no other server
+    assert (s["communities"], s["servers"], s["before"]["players"], s["after"]["players"]) == (2, 1, 40.0, 20.0)
+
+    assert [(r["map"], r["kind"], r["launch"], r["servers"], r["players"]) for r in rep["returning"]] == [
+        ("Oldland", "returning", "2026-12-12", 3, 60.0)]
+    assert [(r["map"], r["first_seen"], r["servers"]) for r in rep["spotted"]] == [("Secret Isle", "2026-12-15", 1)]
+    pub = new_maps.public(rep)
+    assert [m["map"] for m in pub["maps"]] == ["Krasna"] and "siblings" not in _json.dumps(pub) and "Secret" not in _json.dumps(pub)
+    assert new_maps.report(conn, first) == {"launched": [], "returning": [], "spotted": []}

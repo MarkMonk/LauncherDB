@@ -14,7 +14,7 @@ import httpx
 from . import (a2s, analysis, asa, busy, changes, config, conn_times, current, dayz_rules,
                dayz_tags, db, dzsa, farms, flat_counts, hosting, hosts, hosts_month, ip_farms, left_out,
                list_guard, maps, mod_report, mod_usage, mod_versions, mod_weekly, moves,
-               name_counts, names, networks, owners, playerlist, pz, rdap, restarts, rust_details, rust_tags, scum,
+               name_counts, names, networks, new_maps, owners, playerlist, pz, rdap, restarts, rust_details, rust_tags, scum,
                scum_master, sdtd, sdtd_list, status, steam, suspect_counts, totals, updates, uptime,
                wipe_next, wipes)
 
@@ -236,6 +236,7 @@ def after_check(conn, checked_at: dt.datetime) -> None:
             conn.rollback()
             log.exception("Mod report failed")
         mod_weekly.run_and_log(conn, checked_at)   # figures for the public weekly report
+        new_maps.run_and_log(conn, checked_at)   # new maps and how they do after their launch
     if config.IS_ASA or config.IS_PZ:
         try:   # daily mod usage from our own mod history (mod_usage.py)
             if mod_usage.due(conn, checked_at):

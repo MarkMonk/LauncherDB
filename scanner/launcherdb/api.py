@@ -46,7 +46,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import busy, config, gamehub, hosts_month, mod_report, mod_usage, mod_versions, owner_api, owners, restarts, scum_master, suspect_counts, uptime, wipe_next
+from . import busy, config, gamehub, hosts_month, mod_report, mod_usage, mod_versions, new_maps, owner_api, owners, restarts, scum_master, suspect_counts, uptime, wipe_next
 
 log = logging.getLogger(__name__)
 
@@ -740,6 +740,21 @@ def public_stats(request: Request):
     return Response(body, media_type="application/json", headers=headers)
 
 
+@app.get("/v1/stats/new-maps", tags=["general"], summary="New DayZ maps and how they do after their launch (public, for websites)")
+def public_new_maps(request: Request):
+    """No key needed. Each map that launched in the last 90 days: servers, average and peak players and how full
+    they are for every day since, the servers it came from, mods they run, and which other maps gained or lost
+    share. Worked out once a day up to yesterday (new_maps.py explains the figures)."""
+    rep = _one("dayz", "SELECT value FROM meta WHERE key = 'new_maps'")
+    body = json.dumps({**new_maps.public(json.loads(rep["value"]) if rep else {}), "source": "LauncherDB"},
+                      separators=(",", ":"), ensure_ascii=False).encode()
+    etag = '"' + hashlib.sha1(body).hexdigest()[:20] + '"'
+    headers = {"ETag": etag, "Cache-Control": "public, max-age=600, s-maxage=600"}
+    if _etag_matches(request, etag):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @app.get("/v1/games", tags=["general"])
 def games(request: Request, key: Key = Depends(require_key)):
     def build():
@@ -1140,6 +1155,16 @@ def mod_report_latest(request: Request, key: Key = Depends(require_owner)):
     def build():
         with _pool("dayz").connection() as conn:
             return mod_report.latest(conn) or {"report": None, "note": "first report runs after the next DayZ check"}
+    return answer(request, build)
+
+
+@app.get("/v1/dayz/admin/new-maps", tags=["owner"])
+def new_maps_all(request: Request, key: Key = Depends(require_owner)):
+    """New maps (new_maps.py) with everything: also maps not launched yet, old maps that came back, and what
+    happened to the other servers of the communities that run a new map."""
+    def build():
+        rep = _one("dayz", "SELECT value FROM meta WHERE key = 'new_maps'")
+        return {"game": "dayz", "report": json.loads(rep["value"]) if rep else None}
     return answer(request, build)
 
 

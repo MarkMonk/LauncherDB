@@ -441,6 +441,14 @@ report, `GET /v1/{game}/admin/hosts/month` the figures. Owner only.
 `rust.nextWipeFrom`: `history` (its own past wipes keep a rhythm). Other kinds are worked out and measured but not shown. `null` when we can't say with some confidence or the
 time has passed: going by the weekly tag alone was right to the day only 42% of the time. Once a day the rule is held against wipes that did happen: `LAUNCHERDB_NEXTWIPE` in the log.
 
+**New maps (`new_maps.py`, DayZ).** Spots a map when its first servers appear and calls it launched on the
+first day it averages 10 players; the map's own Workshop mod tells a new map from an old one that came back.
+Per day since the launch: servers, average and peak players, how full they are; also where its servers came
+from, their mods, and which maps gained or lost share of all players. Once a day, kept for 90 days after a
+launch, logged as `LAUNCHERDB_MAPS`. Public, no key: `GET /v1/stats/new-maps`. Owner only
+(`/v1/dayz/admin/new-maps`): maps not launched yet, old maps that came back, and the same communities' other
+servers.
+
 **Game updates (`updates.py`).** `version_checks` keeps the versions running at every regular check, for
 good, from 25 Dec 2026; older updates come from the daily snapshots. For each update: how many active
 servers moved, stayed behind or stopped answering after 0, 1, 2, 3 and 7 days (with the usual share that
