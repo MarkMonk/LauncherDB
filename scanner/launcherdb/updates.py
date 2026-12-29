@@ -15,10 +15,16 @@ Followed per update, for servers that had players in the week before it:
   - the same by hosting company at the end of day 1;
   - average players on days 1 to 3 against the same weekdays a week earlier. Holidays, wipes and new
     content move players too, so this is what happened after an update, not proof that it caused it.
-With checks from before the update: hours until 50, 80 and 90% of all answering servers had it.
+With checks from before the update: hours until 50, 80 and 90% of all answering servers had it, and the
+newest update's progress check by check (its own meta key, worked out after every check).
+
+DayZ: how many of the mods in use (on MOD_MIN servers the day before) got a Workshop update by the end of
+day 0, 1, 3 and 7, against the same from four days in the five weeks before (usual), and which: quick (day 0 or 1)
+and later (day 2 to MOD_DAYS), the most used first. Many mods don't need an update, and a later one can be
+about something else, so "later" is not proof that a mod was broken until then.
 
 Worked out once a day and when a new update shows up; LAUNCHERDB_UPDATES after every regular check.
-Owner only (GET /v1/{game}/admin/updates).
+GET /v1/stats/updates (public, without hosting companies), /v1/{game}/admin/updates (all).
 """
 from __future__ import annotations
 
@@ -33,11 +39,14 @@ from . import config, db
 
 log = logging.getLogger(__name__)
 
-VERSION = "2"            # raise when the rules change: the report is worked out again
+VERSION = "3"            # raise when the rules change: the report is worked out again
 REACH = 0.10
 FIRST_SHARE, FIRST_MIN = 0.05, 5
 STEPS = (0, 1, 2, 3, 7)
 HOST_MIN = 20
+MOD_MIN, MOD_DAYS, MOD_TOP, MOD_WEEKS = 20, 14, 10, 4
+PROGRESS_DAYS, PROGRESS_GAP = 7, 2      # the newest update, one point every two hours
+PRIVATE = ("hosts_day1",)               # not for the public: which hosting company is slow
 _NUMS = re.compile(r"^\d+(?:\.\d+)*$")
 
 
@@ -167,6 +176,69 @@ def _hours(cur, k: tuple, day: dt.date) -> dict | None:
     return {"first_seen": start.isoformat(timespec="minutes"), **out} if start else None
 
 
+def _mods(cur, start: dt.date, today: dt.date) -> dict | None:
+    """Workshop updates of the mods in use after a game update (DayZ)."""
+    cur.execute(f"""SELECT m, count(*) FROM (SELECT DISTINCT l.server_id, unnest(l.mod_ids) AS m
+                                             FROM server_mod_lists l JOIN servers s ON s.id = l.server_id
+                                             WHERE %s BETWEEN l.from_date AND l.to_date AND {_VISIBLE}) x
+                    GROUP BY 1 HAVING count(*) >= %s""", (start - dt.timedelta(days=1), MOD_MIN))
+    used = dict(cur.fetchall())
+    if not used:
+        return None
+    cur.execute("""SELECT mod_id, (updated_at AT TIME ZONE 'UTC')::date FROM mod_updates
+                   WHERE mod_id = ANY(%s) AND updated_at >= %s ORDER BY 2""",
+                (list(used), start - dt.timedelta(days=7 * (MOD_WEEKS + 1))))
+    when: dict[int, list[dt.date]] = defaultdict(list)
+    for mod, day in cur.fetchall():
+        when[mod].append(day)
+
+    def first(mod: int, since: dt.date) -> int | None:      # days until its first update from that day on
+        return next(((d - since).days for d in when[mod] if d >= since), None)
+
+    def within(since: dt.date, n: int) -> float:
+        return 100 * sum((x := first(m, since)) is not None and x <= n for m in used) / len(used)
+
+    after = {m: first(m, start) for m in used}
+    steps = [n for n in (0, 1, 3, 7) if start + dt.timedelta(days=n) < today]
+    cur.execute("SELECT workshop_id, coalesce(title, name_on_servers) FROM mods WHERE workshop_id = ANY(%s)", (list(used),))
+    names = dict(cur.fetchall())
+
+    def rows(lo: int, hi: int) -> list[list]:
+        hit = [m for m, n in after.items() if n is not None and lo <= n <= hi and start + dt.timedelta(days=n) < today]
+        return [[str(m), names.get(m) or str(m), used[m], after[m]] for m in sorted(hit, key=lambda m: (-used[m], m))[:MOD_TOP]]
+    weeks = [start - dt.timedelta(days=7 * k) for k in range(2, MOD_WEEKS + 2)]    # none reaches into the update
+    return {"in_use": len(used), "updated_pct": {f"day{n}": round(within(start, n), 1) for n in steps},
+            "usual_pct": {f"day{n}": round(sum(within(w, n) for w in weeks) / MOD_WEEKS, 1) for n in steps},
+            "columns": ["id", "name", "servers", "days"], "quick": rows(0, 1), "later": rows(2, MOD_DAYS)}
+
+
+def progress(cur, updates: list[dict]) -> dict | None:
+    """The newest update check by check: [hours since it showed up, % of answering servers on it or newer]."""
+    if not updates or not (updates[0].get("hours") or {}).get("first_seen"):
+        return None
+    start, k = dt.datetime.fromisoformat(updates[0]["hours"]["first_seen"]), key(updates[0]["version"])
+    cur.execute("""SELECT checked_at, version, servers FROM version_checks WHERE checked_at BETWEEN %s AND %s ORDER BY 1""",
+                (start, start + dt.timedelta(days=PROGRESS_DAYS)))
+    checks: dict[dt.datetime, list] = defaultdict(list)
+    for at, version, n in cur.fetchall():
+        checks[at].append((version, n))
+    points: list[list] = []
+    for at, rows in checks.items():
+        hours, c = (at - start).total_seconds() / 3600, _merge(rows)
+        if (total := sum(c.values())) and (not points or hours - points[-1][0] >= PROGRESS_GAP - 0.1):
+            points.append([round(hours, 1), round(100 * sum(n for x, n in c.items() if x >= k) / total, 1)])
+    return {"version": updates[0]["version"], "from": start.isoformat(timespec="minutes"), "points": points}
+
+
+def public(rep: dict | None, now: list | None = None, live: dict | None = None) -> dict | None:
+    """What anybody may see of a game's report."""
+    if not rep:
+        return None
+    return {"history_from": rep.get("history_from"), "computed": rep.get("computed"),
+            "versions_now": now or [], "progress": live,
+            "updates": [{k: v for k, v in u.items() if k not in PRIVATE} for u in rep.get("updates", [])]}
+
+
 def report(conn, today: dt.date) -> dict:
     with conn.cursor() as cur:
         cur.execute(f"""SELECT n.date, n.version, count(*) FROM server_snapshots n JOIN servers s ON s.id = n.server_id
@@ -222,6 +294,8 @@ def report(conn, today: dt.date) -> dict:
                 for name, step in rep["steps"].items():
                     step["silent_usual"] = _pct(_silent(cur, before + dt.timedelta(days=int(name[3:]))), usual)
             rep["players"] = _players(cur, start, today, first_day)
+            if config.IS_DAYZ:
+                rep["mods"] = _mods(cur, start, today)
         cur.execute("DROP TABLE IF EXISTS update_cohort")
     return {"history_from": first_day.isoformat(), "host_columns": ["host", "servers", "new_pct", "silent_pct"],
             "updates": out[::-1]}
@@ -252,6 +326,8 @@ def run_and_log(conn, now: dt.datetime) -> dict | None:
             conn.commit()
             rep["seconds"] = round(time.monotonic() - t0, 1)
             db.meta_set(conn, "updates_report", json.dumps(rep, separators=(",", ":"), ensure_ascii=False))
+        with conn.cursor() as cur:
+            db.meta_set(conn, "updates_live", json.dumps({"now": latest, "progress": progress(cur, rep["updates"])}))
         log.info("LAUNCHERDB_UPDATES %s", json.dumps({"now": latest, **rep}, separators=(",", ":"), ensure_ascii=False))
         return rep
     except Exception:  # noqa: BLE001

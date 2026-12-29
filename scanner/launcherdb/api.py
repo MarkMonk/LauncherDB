@@ -46,7 +46,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import busy, config, gamehub, hosts_month, mod_report, mod_usage, mod_versions, new_maps, owner_api, owners, restarts, scum_master, suspect_counts, uptime, wipe_next
+from . import busy, config, gamehub, hosts_month, mod_report, mod_usage, mod_versions, new_maps, owner_api, owners, restarts, scum_master, suspect_counts, updates, uptime, wipe_next
 
 log = logging.getLogger(__name__)
 
@@ -740,6 +740,34 @@ def public_stats(request: Request):
     return Response(body, media_type="application/json", headers=headers)
 
 
+@app.get("/v1/stats/updates", tags=["general"], summary="Game updates: how fast servers follow, and what happens to players and mods (public, for websites)")
+def public_updates(request: Request):
+    """No key needed. For every game the updates since our records began, newest first: when each showed up,
+    the share of servers on it after 0, 1, 2, 3 and 7 days (`new`; `older`: still behind; `silent`: not answering,
+    `silent_usual`: the same a week earlier), hours until 50, 80 and 90% had it, and average players on days 1 to 3
+    against a week before. DayZ also: which mods got a Workshop update after it. `progress` follows the newest update
+    check by check. What happened after an update isn't proof that the update caused it (updates.py)."""
+    def game(g: str) -> dict | None:
+        try:
+            got = {r["key"]: json.loads(r["value"]) for r in
+                   _rows(g, "SELECT key, value FROM meta WHERE key IN ('updates_report', 'updates_live')")}
+        except Exception:   # noqa: BLE001 - a game without data yet leaves the others standing
+            return None
+        live = got.get("updates_live") or {}
+        return updates.public(got.get("updates_report"), live.get("now"), live.get("progress"))
+    body = json.dumps({"games": {g: v for g in config.GAMES if (v := game(g)) is not None}, "source": "LauncherDB"},
+                      separators=(",", ":"), ensure_ascii=False).encode()
+    return _public_json(request, body)
+
+
+def _public_json(request: Request, body: bytes, seconds: int = 600) -> Response:
+    etag = '"' + hashlib.sha1(body).hexdigest()[:20] + '"'
+    headers = {"ETag": etag, "Cache-Control": f"public, max-age={seconds}, s-maxage={seconds}"}
+    if _etag_matches(request, etag):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @app.get("/v1/stats/new-maps", tags=["general"], summary="New DayZ maps and how they do after their launch (public, for websites)")
 def public_new_maps(request: Request):
     """No key needed. Each map that launched in the last 90 days: servers, average and peak players and how full
@@ -748,11 +776,7 @@ def public_new_maps(request: Request):
     rep = _one("dayz", "SELECT value FROM meta WHERE key = 'new_maps'")
     body = json.dumps({**new_maps.public(json.loads(rep["value"]) if rep else {}), "source": "LauncherDB"},
                       separators=(",", ":"), ensure_ascii=False).encode()
-    etag = '"' + hashlib.sha1(body).hexdigest()[:20] + '"'
-    headers = {"ETag": etag, "Cache-Control": "public, max-age=600, s-maxage=600"}
-    if _etag_matches(request, etag):
-        return Response(status_code=304, headers=headers)
-    return Response(body, media_type="application/json", headers=headers)
+    return _public_json(request, body)
 
 
 @app.get("/v1/games", tags=["general"])

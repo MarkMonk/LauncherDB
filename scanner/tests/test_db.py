@@ -2832,7 +2832,10 @@ def test_update_versions(monkeypatch):
 
 
 def test_game_updates(conn):
-    from launcherdb import current, updates
+    import json
+
+    from launcherdb import current, db, updates
+    from launcherdb.db import _store_list
     today = dt.date(2026, 12, 24)
     at = dt.datetime.combine(today, dt.time(1), dt.timezone.utc)
     start = dt.date(2026, 12, 18)
@@ -2850,9 +2853,15 @@ def test_game_updates(conn):
                 new = i < 30 and day >= start + dt.timedelta(days=i % 2)
                 cur.execute("""INSERT INTO server_snapshots (server_id, date, version, players_peak, players_sum, checks, answered_checks)
                                VALUES (%s, %s, %s, 5, %s, 12, 12)""", (sid, day, "1.2" if new else "1.1", 0 if 20 <= i < 30 else 60))
+            _store_list(cur, sid, start - dt.timedelta(days=1), [11, 12, 14] + ([13] if i < 30 else [15] if i < 35 else []), None, "a2s")
             if i < 36:
                 cur.execute("""INSERT INTO player_checks (server_id, checked_at, steam_players, a2s_players, online)
                                VALUES (%s, %s, 5, 5, true)""", (sid, at))
+        for mod, name, days in ((11, "CF", (-2, -14)), (12, "Trader", (1,)), (13, "Maps", (4, -18)), (14, "Never", ()), (15, "Rare", (0,))):
+            cur.execute("INSERT INTO mods (workshop_id, title) VALUES (%s, %s)", (mod, name))
+            for n in days:
+                cur.execute("INSERT INTO mod_updates (mod_id, updated_at) VALUES (%s, %s)",
+                            (mod, dt.datetime(2026, 12, 18, 9, tzinfo=dt.timezone.utc) + dt.timedelta(days=n)))
         for n in range(16):
             day = dt.datetime(2026, 12, 8, 12, tzinfo=dt.timezone.utc) + dt.timedelta(days=n)
             cur.execute("""INSERT INTO check_totals VALUES (%s, 'community', 'all', '', 40, 40, 30, %s, 0, 0, 0, 0)""",
@@ -2874,6 +2883,16 @@ def test_game_updates(conn):
     assert up["players"] == {"days": 3, "after": 90, "week_before": 100, "change_pct": -10.0}
     assert up["hours"] == {"first_seen": "2026-12-18T08:00+00:00", "to_50pct": 2.0, "to_80pct": 4.0, "to_90pct": 4.0}
     assert updates._now(conn)[0][:2] == ["1.2", 30]
+    m = up["mods"]      # CF updated two days before, Trader on day 1, Maps on day 4, Rare isn't on enough servers
+    assert m["in_use"] == 4 and m["updated_pct"] == {"day0": 0.0, "day1": 25.0, "day3": 25.0}
+    assert m["usual_pct"] == {"day0": 6.2, "day1": 6.2, "day3": 12.5}
+    assert m["quick"] == [["12", "Trader", 40, 1]] and m["later"] == [["13", "Maps", 30, 4]]
+    live = json.loads(db.meta_get(conn, "updates_live"))
+    assert live["progress"]["version"] == "1.2" and live["progress"]["points"][0][0] == 0.0
+    assert [p[1] for p in live["progress"]["points"]][:3] == [16.7, 55.6, 91.7]
+    pub = updates.public(rep, live["now"], live["progress"])
+    assert "HostA" not in json.dumps(pub) and pub["updates"][0]["steps"] == up["steps"] and pub["versions_now"][0][0] == "1.2"
+    assert updates.public(None) is None and updates.progress(None, []) is None
     assert updates.run_and_log(conn, at + dt.timedelta(hours=2))["seconds"] == rep["seconds"]    # not worked out again
 
 

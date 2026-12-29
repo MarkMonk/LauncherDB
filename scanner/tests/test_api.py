@@ -285,6 +285,24 @@ def test_public_stats_match_the_feed(client):
     assert client.get("/v1/stats", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
 
 
+def test_public_updates(client):
+    import json
+
+    from launcherdb import db
+    r = client.get("/v1/stats/updates")             # no key needed, and no report yet
+    assert r.status_code == 200 and r.json()["games"] == {}
+    c = db.connect()
+    db.meta_set(c, "updates_report", json.dumps({"computed": "2026-12-29", "history_from": "2026-12-08", "updates": [
+        {"version": "1.2", "start": "2026-12-15", "hosts_day1": [["SlowHost", 30, 1.0, 2.0]]}]}))
+    db.meta_set(c, "updates_live", json.dumps({"now": [["1.2", 30, 20, 100]], "progress": None}))
+    c.close()
+    r = client.get("/v1/stats/updates")
+    assert r.json()["games"]["dayz"]["updates"] == [{"version": "1.2", "start": "2026-12-15"}] and "SlowHost" not in r.text
+    assert r.json()["games"]["dayz"]["versions_now"] == [["1.2", 30, 20, 100]] and "rust" not in r.json()["games"]
+    assert client.get("/v1/stats/updates", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+    assert "SlowHost" in client.get("/v1/dayz/admin/updates", headers=H()).text
+
+
 def test_public_new_maps(client):
     import json
 

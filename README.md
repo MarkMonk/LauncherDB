@@ -449,7 +449,7 @@ launch, logged as `LAUNCHERDB_MAPS`. Public, no key: `GET /v1/stats/new-maps`. O
 (`/v1/dayz/admin/new-maps`): maps not launched yet, old maps that came back, and the same communities' other
 servers.
 
-**Game updates (`updates.py`).** `version_checks` keeps the versions running at every regular check, for
+**Game updates (`updates.py`).** Public, no key: `GET /v1/stats/updates` (all games, without hosting companies). `version_checks` keeps the versions running at every regular check, for
 good, from 25 Dec 2026; older updates come from the daily snapshots. For each update: how many active
 servers moved, stayed behind or stopped answering after 0, 1, 2, 3 and 7 days (with the usual share that
 stops answering for comparison), the same per hosting company, hours to 50/80/90%, and players against the
