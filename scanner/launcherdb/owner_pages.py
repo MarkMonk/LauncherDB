@@ -13,6 +13,9 @@ opens it signs in with Steam and accepts. So nobody's Steam ID is stored before 
 
 Everything is plain text. clean() is the only way in: it drops control and text-direction characters and
 unknown fields, and only lets https links to real host names through. The website still has to escape it.
+
+The banner is a picture the owner uploads (banners.py makes it small). Each upload gets a new random address, so a
+changed one shows at once; a hidden one is gone once the caches (Cloudflare, then the browser) forget it, BANNER_SECONDS each.
 """
 from __future__ import annotations
 
@@ -23,13 +26,16 @@ import unicodedata
 import zoneinfo
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import owner_api
+from . import banners, owner_api
 
 router = APIRouter(prefix="/v1/owner", tags=["server owners"])
+public_router = APIRouter()
+BANNER_SECONDS = 300
 
 DESCRIPTION, RULES, RULE = 3000, 30, 300          # characters, rules, characters per rule
 MAX_ADMINS, MAX_INVITES, INVITE_DAYS = 10, 10, 7  # per server
@@ -77,6 +83,14 @@ CREATE TABLE IF NOT EXISTS owners.invites (           -- links for co-admins, ea
     FOREIGN KEY (game, server_id) REFERENCES owners.servers (game, server_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS invites_server_idx ON owners.invites (game, server_id);
+CREATE TABLE IF NOT EXISTS owners.banners (
+    game      TEXT   NOT NULL,
+    server_id BIGINT NOT NULL,
+    name      TEXT   NOT NULL UNIQUE,                 -- random, in the picture's address
+    image     BYTEA  NOT NULL,                        -- WebP
+    PRIMARY KEY (game, server_id),
+    FOREIGN KEY (game, server_id) REFERENCES owners.pages (game, server_id) ON DELETE CASCADE
+);
 """
 
 
@@ -219,8 +233,15 @@ def _owner_only(cur, account: int, game: str, server_id: int) -> None:
         raise HTTPException(403, "Only the owner can do this")
 
 
-def _edit_out(role: str, r: dict | None) -> dict:
-    return {"role": role, "version": r["version"] if r else 0, "page": r["content"] if r else {},
+def banner_url(name: str | None) -> str | None:
+    return f"{owner_api.PUBLIC_URL}/v1/banners/{name}.webp" if name else None
+
+
+def _edit_out(cur, role: str, game: str, server_id: int) -> dict:
+    cur.execute("SELECT p.*, b.name AS banner FROM owners.pages p LEFT JOIN owners.banners b USING (game, server_id) WHERE game = %s AND server_id = %s",
+                (game, server_id))
+    r = cur.fetchone()
+    return {"banner": banner_url(r["banner"]) if r else None, "role": role, "version": r["version"] if r else 0, "page": r["content"] if r else {},
             "updatedAt": r["updated_at"] if r else None, "hidden": bool(r and r["hidden_at"]), "hiddenWhy": r["hidden_why"] if r else None}
 
 
@@ -229,7 +250,9 @@ def options(request: Request):
     owner_api._limit(request, "me", 60)
     return owner_api._json({"styles": STYLES, "languages": sorted(LANGUAGES), "links": list(LINKS), "wipeCycles": CYCLES,
                             "limits": {"description": DESCRIPTION, "rules": RULES, "rule": RULE, "styles": 8, "languages": 6,
-                                       "restartTimes": 24, "wipeNote": 200, "admins": MAX_ADMINS}})
+                                       "restartTimes": 24, "wipeNote": 200, "admins": MAX_ADMINS},
+                            "banner": {"width": banners.WIDTH, "height": banners.HEIGHT, "minWidth": banners.MIN_WIDTH,
+                                       "minHeight": banners.MIN_HEIGHT, "maxBytes": banners.MAX_UPLOAD}})
 
 
 @router.get("/servers/{game}/{server_id}/page", summary="The page, for editing")
@@ -238,8 +261,7 @@ def get_page(request: Request, game: str, server_id: int):
     account = owner_api._signed_in(request)
     with owner_api._db() as conn, conn.transaction(), conn.cursor() as cur:
         role = _role(cur, account, game, server_id)
-        cur.execute("SELECT * FROM owners.pages WHERE game = %s AND server_id = %s", (game, server_id))
-        return owner_api._json(_edit_out(role, cur.fetchone()))
+        return owner_api._json(_edit_out(cur, role, game, server_id))
 
 
 class NewPage(BaseModel):
@@ -265,8 +287,56 @@ def put_page(request: Request, game: str, server_id: int, body: NewPage):
             raise HTTPException(409, "Somebody else changed this page in the meantime. Load it again before you save")
         cur.execute("""INSERT INTO owners.pages (game, server_id, content, updated_by) VALUES (%s, %s, %s, %s)
                        ON CONFLICT (game, server_id) DO UPDATE SET content = EXCLUDED.content, updated_by = EXCLUDED.updated_by,
-                           updated_at = now(), version = owners.pages.version + 1 RETURNING *""", (game, server_id, Jsonb(content), account))
-        return owner_api._json(_edit_out(role, cur.fetchone()))
+                           updated_at = now(), version = owners.pages.version + 1""", (game, server_id, Jsonb(content), account))
+        return owner_api._json(_edit_out(cur, role, game, server_id))
+
+
+def _may_edit(account: int, game: str, server_id: int) -> None:
+    with owner_api._db() as conn, conn.transaction(), conn.cursor() as cur:
+        _role(cur, account, game, server_id)
+
+
+def _keep_banner(account: int, game: str, server_id: int, image: bytes) -> dict:
+    with owner_api._db() as conn, conn.transaction(), conn.cursor() as cur:
+        role = _role(cur, account, game, server_id)
+        # version stays: a banner doesn't get in the way of somebody who is editing the text
+        cur.execute("""INSERT INTO owners.pages (game, server_id, content, version, updated_by) VALUES (%s, %s, '{}', 0, %s)
+                       ON CONFLICT (game, server_id) DO UPDATE SET updated_at = now(), updated_by = EXCLUDED.updated_by""", (game, server_id, account))
+        cur.execute("""INSERT INTO owners.banners (game, server_id, name, image) VALUES (%s, %s, %s, %s)
+                       ON CONFLICT (game, server_id) DO UPDATE SET name = EXCLUDED.name, image = EXCLUDED.image""",
+                    (game, server_id, secrets.token_hex(12), image))
+        return _edit_out(cur, role, game, server_id)
+
+
+@router.put("/servers/{game}/{server_id}/banner", summary="Upload a banner", openapi_extra={"requestBody": {
+    "required": True, "content": {t: {"schema": {"type": "string", "format": "binary"}} for t in ("image/jpeg", "image/png", "image/webp")}}})
+async def put_banner(request: Request, game: str, server_id: int):
+    """The file itself as the body (`fetch(url, {method: 'PUT', body: file})`), at most 5 MB. It is cut to 4:1
+    around the middle and becomes 1200 x 300. Answers like GET .../page, with the new address in `banner`."""
+    account = await run_in_threadpool(owner_api._signed_in, request, True)
+    owner_api._limit(request, "banner", 6)
+    await run_in_threadpool(_may_edit, account, game, server_id)
+    raw = bytearray()
+    async for part in request.stream():                          # stop reading as soon as it is too much
+        raw += part
+        if len(raw) > banners.MAX_UPLOAD:
+            raise HTTPException(413, "This file is too big: at most 5 MB")
+    try:
+        image = await run_in_threadpool(banners.make, bytes(raw))
+    except banners.BadPicture as e:
+        raise HTTPException(400, str(e)) from None
+    return owner_api._json(await run_in_threadpool(_keep_banner, account, game, server_id, image))
+
+
+@router.delete("/servers/{game}/{server_id}/banner", summary="Remove the banner")
+def drop_banner(request: Request, game: str, server_id: int):
+    account = owner_api._signed_in(request, change=True)
+    with owner_api._db() as conn, conn.transaction(), conn.cursor() as cur:
+        role = _role(cur, account, game, server_id)
+        cur.execute("DELETE FROM owners.banners WHERE game = %s AND server_id = %s", (game, server_id))
+        if cur.rowcount:
+            cur.execute("UPDATE owners.pages SET updated_at = now(), updated_by = %s WHERE game = %s AND server_id = %s", (account, game, server_id))
+        return owner_api._json(_edit_out(cur, role, game, server_id))
 
 
 # ---------------------------------------------------------------- co-admins
@@ -375,8 +445,10 @@ def drop_admin(request: Request, game: str, server_id: int, steam_id: str):
 def public(game: str, server_id: int, now: dt.datetime) -> dict | None:
     """The page as visitors get it, or None: nothing written, hidden, or the server has to be proved again."""
     with owner_api._db() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT p.content, p.updated_at FROM owners.pages p JOIN owners.servers o USING (game, server_id)
-                       WHERE p.game = %s AND p.server_id = %s AND p.hidden_at IS NULL AND o.recheck_since IS NULL AND p.content <> '{}'""",
+        cur.execute("""SELECT p.content, p.updated_at, b.name FROM owners.pages p JOIN owners.servers o USING (game, server_id)
+                       LEFT JOIN owners.banners b USING (game, server_id)
+                       WHERE game = %s AND server_id = %s AND p.hidden_at IS NULL AND o.recheck_since IS NULL
+                         AND (p.content <> '{}' OR b.name IS NOT NULL)""",
                     (game, server_id))
         r = cur.fetchone()
     if r is None:
@@ -388,6 +460,20 @@ def public(game: str, server_id: int, now: dt.datetime) -> dict | None:
         page["wipe"] = wipe
         if not wipe:
             del page["wipe"]
-    return {**page, "updatedAt": r["updated_at"]}
+    return {**page, **({"banner": banner_url(r["name"])} if r["name"] else {}), "updatedAt": r["updated_at"]}
+
+
+@public_router.get("/v1/banners/{name}.webp", tags=["launcher"], summary="A server's banner, 1200 x 300")
+def banner(name: str):
+    """The address comes from `banner` in /v1/servers/{id}/page."""
+    with owner_api._db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT b.image FROM owners.banners b JOIN owners.pages p USING (game, server_id) JOIN owners.servers o USING (game, server_id)
+                       WHERE b.name = %s AND p.hidden_at IS NULL AND o.recheck_since IS NULL""", (name,))
+        r = cur.fetchone()
+    if r is None:
+        raise HTTPException(404, "No such banner", {"Cache-Control": "no-store"})
+    return Response(bytes(r["image"]), media_type="image/webp", headers={
+        "Cache-Control": f"public, max-age={BANNER_SECONDS}, s-maxage={BANNER_SECONDS}", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'", "Cross-Origin-Resource-Policy": "cross-origin"})
 
 

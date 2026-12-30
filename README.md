@@ -606,6 +606,8 @@ answer web requests.
 - **Owners' own pages (`owner_pages.py`).** An owner can write a description, rules, links, wipe and restart times, style
   tags and languages (`GET`/`PUT /v1/owner/servers/{game}/{id}/page`, choices at `/v1/owner/page-options`), and invite
   co-admins with links that work once (`.../invites`, `.../admins`). Plain text, checked by `clean()`; https links only.
+  The banner (`PUT .../banner`, the file as the body, 5 MB) is made again by `banners.py` as a 1200 x 300 WebP of about
+  100 KB at most, kept in `owners.banners` and served at `/v1/banners/{name}.webp`; the uploaded file isn't kept.
   Saving needs the `version` that was edited, so two people can't overwrite each other. It is kept apart from measured data
   and served apart: `GET /v1/servers/{id}/page?game=dayz`, no key. The page and its co-admins go when the owner does (server
   given up, account deleted, somebody else proved it) and isn't shown while the server has to be proved again. With the

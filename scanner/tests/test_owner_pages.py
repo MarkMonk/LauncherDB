@@ -212,3 +212,76 @@ def test_we_can_hide_a_page(world):  # noqa: F811
     a.post(path, json={"hidden": False}, headers=H)
     assert shown(world, sid)["description"] == "still rude"
     assert a.post("/v1/admin/owner-pages/dayz/999", json={"hidden": True}, headers=H).status_code == 404
+
+
+# ---------------------------------------------------------------- banners
+
+def picture(size=(1600, 900), fmt="PNG", mode="RGB", noise=False, **kw):
+    import io
+    import os
+
+    from PIL import Image
+    im = Image.frombytes(mode, size, os.urandom(size[0] * size[1] * len(mode))) if noise else Image.new(mode, size, "red" if mode == "RGB" else 0)
+    out = io.BytesIO()
+    im.save(out, fmt, **kw)
+    return out.getvalue()
+
+
+def test_banners_are_made_again():
+    import io
+
+    from PIL import Image
+
+    from launcherdb import banners
+    exif = Image.Exif()
+    exif[0x010E] = "secret place"
+    for raw in (picture(), picture(fmt="JPEG", exif=exif) + b"<script>secret</script>", picture((600, 150), "WEBP"), picture(mode="RGBA"),
+                picture((3000, 750), noise=True)):
+        out = banners.make(raw)
+        im = Image.open(io.BytesIO(out))
+        assert im.format == "WEBP" and im.size == (1200, 300) and not im.getexif() and b"secret" not in out
+    assert len(banners.make(picture())) <= banners.TARGET
+    exif = Image.Exif()
+    exif[0x0112] = 6                                                   # taken upright: 900 wide, 1600 high
+    assert banners.make(picture(fmt="JPEG", exif=exif))
+    for bad in (b"", b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"GIF89a" + b"0" * 50, picture()[:200], picture((599, 400)),
+                picture((800, 149)), picture((5001, 5000), mode="L"), picture(fmt="GIF")):
+        with pytest.raises(banners.BadPicture):
+            banners.make(bad)
+
+
+@db_test
+def test_upload_a_banner(world):  # noqa: F811
+    from launcherdb import owner_api
+    a, b = world.sign_in(ALICE), world.sign_in(BOB)
+    sid = own(world, a)
+    base = f"/v1/owner/servers/dayz/{sid}"
+    put = lambda who, raw, h=O: who.put(base + "/banner", content=raw, headers=h)   # noqa: E731
+    r = put(a, picture())
+    assert r.status_code == 200 and r.json()["version"] == 0, r.text
+    url = r.json()["banner"]
+    assert shown(world, sid)["banner"] == url                          # a banner alone is a page too
+    img = world.browser().get(url)
+    assert img.headers["content-type"] == "image/webp" and img.headers["x-content-type-options"] == "nosniff"
+    assert save(a, sid, 0, description="text").json()["banner"] == url  # saving the text keeps it, and the other way round
+    new = put(a, picture((1200, 300))).json()
+    assert new["banner"] != url and new["version"] == 1 and new["page"] == {"description": "text"}
+    assert world.browser().get(url).status_code == 404
+
+    assert put(b, picture()).status_code == 404
+    assert put(world.browser(), picture()).status_code == 401
+    assert put(a, picture(), {"Origin": "https://evil.example"}).status_code == 403
+    owner_api._hits.clear()
+    assert put(a, b"not a picture").status_code == 400 and put(a, b"0" * (5 * 1024 * 1024 + 1)).status_code == 413
+    assert shown(world, sid)["banner"] == new["banner"]
+
+    path = f"/v1/admin/owner-pages/dayz/{sid}"
+    a.post(path, json={"hidden": True}, headers=H)
+    assert world.browser().get(new["banner"]).status_code == 404
+    a.post(path, json={"hidden": False}, headers=H)
+    assert a.delete(base + "/banner", headers=O).json()["banner"] is None and "banner" not in shown(world, sid)
+    owner_api._hits.clear()
+    last = put(a, picture()).json()["banner"]
+    a.delete("/v1/owner/me", headers=O)
+    assert world.browser().get(last).status_code == 404 and sql(world, "SELECT count(*) FROM owners.banners")[0][0] == 0
+    assert [put(b, b"").status_code for _ in range(7)][-1] == 429
