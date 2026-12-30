@@ -78,9 +78,11 @@ CREATE INDEX IF NOT EXISTS owned_account_idx ON owners.servers (account_id);
 
 def ensure(conn) -> None:
     """Create the tables (API start-up). One at a time, in case two start together."""
+    from . import owner_pages
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(727301)")
         cur.execute(SCHEMA)
+        cur.execute(owner_pages.SCHEMA)
 
 
 def new_code() -> str:
@@ -99,6 +101,9 @@ def prove(cur, claim_id: int) -> bool:
     if row is None:
         return False
     account, game, server = (row[k] for k in ("account_id", "game", "server_id")) if isinstance(row, dict) else row
+    # a new owner starts afresh: the old one's page, co-admins and invitations go with their ownership
+    cur.execute("DELETE FROM owners.servers WHERE game = %s AND server_id = %s AND account_id <> %s", (game, server, account))
+    cur.execute("DELETE FROM owners.admins WHERE game = %s AND server_id = %s AND account_id = %s", (game, server, account))
     cur.execute("""INSERT INTO owners.servers (game, server_id, account_id) VALUES (%s, %s, %s)
                    ON CONFLICT (game, server_id) DO UPDATE SET account_id = EXCLUDED.account_id, verified_at = now(),
                        recheck_since = NULL, recheck_why = NULL""", (game, server, account))

@@ -232,7 +232,8 @@ def _claim_out(r: dict, server: dict) -> dict:
 @router.get("/me", summary="Who is signed in, their servers and open codes")
 def me(request: Request):
     """`signedIn: false` when nobody is. `servers`: proved ones; `recheck` is null, or why a server has to be
-    proved again (`new_tenant`, `gone`): until then it doesn't count as theirs. `claims`: codes still waiting."""
+    proved again (`new_tenant`, `gone`): until then it doesn't count as theirs. `claims`: codes still waiting.
+    `coAdminOf`: servers of others whose page they may edit (owner_pages.py)."""
     _limit(request, "me", 60)
     account = _account(request)
     if account is None:
@@ -244,9 +245,13 @@ def me(request: Request):
         owned = cur.fetchall()
         cur.execute("SELECT * FROM owners.claims WHERE account_id = %s AND expires_at > now() ORDER BY created_at", (account,))
         claims = cur.fetchall()
+        cur.execute("""SELECT d.game, d.server_id, d.added_at FROM owners.admins d JOIN owners.servers o USING (game, server_id)
+                       WHERE d.account_id = %s AND o.recheck_since IS NULL ORDER BY d.added_at""", (account,))
+        helping = cur.fetchall()
     return _json({"signedIn": True, "steamId": str(steam_id),
                   "servers": [{**s, "verifiedAt": r["verified_at"], "recheck": r["recheck_why"]} for r, s in _with_servers(owned)],
-                  "claims": [_claim_out(r, s) for r, s in _with_servers(claims)]})
+                  "claims": [_claim_out(r, s) for r, s in _with_servers(claims)],
+                  "coAdminOf": [{**s, "addedAt": r["added_at"]} for r, s in _with_servers(helping)]})
 
 
 class NewClaim(BaseModel):

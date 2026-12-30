@@ -97,7 +97,7 @@ def test_sign_in_and_out(world):
     assert b.get("/v1/owner/me").json() == {"signedIn": False}
     b = world.sign_in()
     me = b.get("/v1/owner/me", headers=O)
-    assert me.json() == {"signedIn": True, "steamId": str(ALICE), "servers": [], "claims": []}
+    assert me.json() == {"signedIn": True, "steamId": str(ALICE), "servers": [], "claims": [], "coAdminOf": []}
     assert me.headers["access-control-allow-origin"] == WEB and me.headers["access-control-allow-credentials"] == "true"
     assert me.headers["cache-control"] == "no-store"
     token = b.cookies["__Host-gh_owner"]
