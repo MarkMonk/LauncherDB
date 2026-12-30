@@ -46,7 +46,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from . import busy, config, gamehub, hosts_month, mod_report, mod_usage, mod_versions, new_maps, owner_api, owners, restarts, scum_master, suspect_counts, updates, uptime, wipe_next
+from . import busy, config, gamehub, hosts_month, mod_report, mod_usage, mod_versions, new_maps, owner_api, owner_pages, owners, restarts, scum_master, suspect_counts, updates, uptime, wipe_next
 
 log = logging.getLogger(__name__)
 
@@ -399,7 +399,7 @@ class _Cors:
         self.app = app
         self.public = CORSMiddleware(app, allow_origins=["*"], allow_methods=["GET"],
                                      allow_headers=["X-API-Key", "If-None-Match"], expose_headers=["ETag"])
-        self.owner = CORSMiddleware(app, allow_origins=owner_api.ORIGINS, allow_methods=["GET", "POST", "DELETE"],
+        self.owner = CORSMiddleware(app, allow_origins=owner_api.ORIGINS, allow_methods=["GET", "POST", "PUT", "DELETE"],
                                     allow_headers=["Content-Type"], allow_credentials=True)
 
     async def __call__(self, scope, receive, send):
@@ -410,6 +410,8 @@ class _Cors:
 app.add_middleware(_Cors)
 owner_api.pool = _pool
 app.include_router(owner_api.router)
+app.include_router(owner_pages.router)
+app.include_router(owner_pages.public_router)
 
 
 @app.exception_handler(HTTPException)
@@ -655,6 +657,27 @@ def launcher_server_history(request: Request, server_id: int, game: str = "dayz"
     if _etag_matches(request, hit[2]):
         return Response(status_code=304, headers=headers)
     return Response(hit[1], media_type="application/json", headers=headers)
+
+
+@app.get("/v1/servers/{server_id}/page", tags=["launcher"], summary="What the owner wrote about their server")
+def owner_page(request: Request, server_id: int, game: str = "dayz"):
+    """Written by the server's proved owner, not measured or checked by us: show it as theirs, apart from our own
+    figures. No key needed; cached a minute. `page` is null when there is nothing to show.
+
+    Every field can be missing: `description` (line breaks count), `rules`, `links` (by kind), `wipe` (`cycle`,
+    `next` in UTC, `note`), `restarts` (`times` in `timezone`), `styles`, `languages`,
+    `banner` (address of a 1200 x 300 picture), and `updatedAt`.
+
+    All of it is plain text: escape it, never insert it as HTML, and give links rel="nofollow ugc noopener"."""
+    game = (game or "dayz").strip().lower()
+    if game not in FEED_GAMES:
+        raise HTTPException(404, f"No launcher feed for {game!r}; available: {', '.join(FEED_GAMES)}")
+    if not 0 < server_id < 2 ** 63 or not _one(game, """SELECT 1 AS ok FROM server_current
+            WHERE server_id = %s AND (trust_score IS NULL OR trust_score >= %s)""", (server_id, gamehub.FEED_MIN_TRUST)):
+        raise HTTPException(404, "No such server in the launcher feed")
+    page = owner_pages.public(game, server_id, dt.datetime.now(dt.timezone.utc))
+    return _public_json(request, json.dumps({"id": server_id, "game": game, "writtenBy": "owner", "page": page},
+                                            default=_json_default, separators=(",", ":")).encode(), 60)
 
 
 @app.post("/v1/servers/mods", tags=["launcher"], status_code=202,
@@ -1283,6 +1306,30 @@ def release_server(game: str, server_id: int, key: Key = Depends(require_owner))
         if cur.rowcount != 1:
             raise HTTPException(404, "Nobody owns this server")
     return {"released": True}
+
+
+@app.get("/v1/admin/owner-pages", tags=["owner"])
+def owner_pages_list(request: Request, limit: int = Query(50, ge=1, le=500), key: Key = Depends(require_owner)):
+    """What owners wrote, latest change first, with who changed it."""
+    return answer(request, lambda: {"pages": _rows("dayz", """
+        SELECT p.game, p.server_id, p.content, p.version, p.updated_at, a.steam_id::text AS updated_by, p.hidden_at, p.hidden_why, b.name AS banner
+        FROM owners.pages p LEFT JOIN owners.banners b USING (game, server_id) LEFT JOIN owners.accounts a ON a.id = p.updated_by ORDER BY p.updated_at DESC LIMIT %s""", (limit,))}, cache=False)
+
+
+class HidePage(BaseModel):
+    hidden: bool
+    why: str | None = Field(None, max_length=300, description="shown to the owner")
+
+
+@app.post("/v1/admin/owner-pages/{game}/{server_id}", tags=["owner"])
+def hide_owner_page(game: str, server_id: int, body: HidePage, key: Key = Depends(require_owner)):
+    """Take a page off the website, or put it back. Visitors may still get it for a minute, the banner for 10 (caches)."""
+    with _pool("dayz").connection() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE owners.pages SET hidden_at = CASE WHEN %s THEN now() END, hidden_why = CASE WHEN %s THEN %s END
+                       WHERE game = %s AND server_id = %s""", (body.hidden, body.hidden, body.why, _game(game), server_id))
+        if cur.rowcount != 1:
+            raise HTTPException(404, "No page for this server")
+    return {"hidden": body.hidden}
 
 
 @app.get("/v1/{game}/admin/wipes", tags=["owner"])

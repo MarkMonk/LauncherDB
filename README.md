@@ -603,6 +603,15 @@ answer web requests.
   scripts can't read. Kept: Steam ID, sign-in times, servers; no name, e-mail or IP address. `DELETE /v1/owner/me`
   removes it all (backups keep it up to 30 days more). Tables are in the schema `owners`. With the owner key:
   `GET /v1/admin/owned-servers`, `DELETE /v1/admin/owned-servers/{game}/{id}`.
+- **Owners' own pages (`owner_pages.py`).** An owner can write a description, rules, links, wipe and restart times, style
+  tags and languages (`GET`/`PUT /v1/owner/servers/{game}/{id}/page`, choices at `/v1/owner/page-options`), and invite
+  co-admins with links that work once (`.../invites`, `.../admins`). Plain text, checked by `clean()`; https links only.
+  The banner (`PUT .../banner`, the file as the body, 5 MB) is made again by `banners.py` as a 1200 x 300 WebP of about
+  100 KB at most, kept in `owners.banners` and served at `/v1/banners/{name}.webp`; the uploaded file isn't kept.
+  Saving needs the `version` that was edited, so two people can't overwrite each other. It is kept apart from measured data
+  and served apart: `GET /v1/servers/{id}/page?game=dayz`, no key. The page and its co-admins go when the owner does (server
+  given up, account deleted, somebody else proved it) and isn't shown while the server has to be proved again. With the
+  owner key: `GET /v1/admin/owner-pages`, `POST /v1/admin/owner-pages/{game}/{id} {"hidden": true, "why": "..."}`.
 - **Limits.** Per key per minute and per day; usage is saved to `api_usage` every minute.
 - **Caching.** Answers are cached 60 s and carry an `ETag`; send it in `If-None-Match` to get
   `304 Not Modified`. Data changes once per check (every 2 hours; SCUM, ARK and Project Zomboid every 30 minutes; DayZ, Rust and 7 Days to Die servers with recent players every 30 minutes, and those with players now about every 10, through quick checks).
